@@ -20,16 +20,16 @@ import (
 	singJSON "github.com/sagernet/sing/common/json"
 )
 
-func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.Inbound, error) {
+func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSKInbound, error) {
 	if n == nil || n.Protocol != "snell" || n.SnellPreview == nil ||
-		(n.ListenIP != "" && n.ListenIP != "127.0.0.1") || n.TLS != 0 {
-		return snellcfg.Inbound{}, errors.New("snell: local loopback preview only")
+		(n.ListenIP != "" && n.ListenIP != "127.0.0.1") || n.TLS != 0 || n.SnellPreview.ServerPSK != "" {
+		return snellcfg.PSKInbound{}, errors.New("snell: local loopback preview only")
 	}
 	list := make([]snellcfg.User, len(users))
 	for i,u := range users { list[i] = snellcfg.User{ID:int64(u.ID), UUID:u.UUID} }
-	return snellcfg.BuildPreview(snellcfg.Config{
+	return snellcfg.BuildPSKPreview(snellcfg.PSKConfig{
 		NodeID:n.SnellPreview.NodeID, Port:n.ServerPort, Version:n.Version,
-		ServerPSK:n.SnellPreview.ServerPSK, Mode:n.SnellPreview.Mode,
+		DerivationKey:n.SnellPreview.DerivationKey, Mode:n.SnellPreview.Mode,
 	}, list)
 }
 
@@ -43,7 +43,7 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 	}
 	in,err := snellPreviewConfig(n,users)
 	if err != nil { return err }
-	cfg := M{"log":M{"level":"error"}, "inbounds":[]snellcfg.Inbound{in},
+	cfg := M{"log":M{"level":"error"}, "inbounds":[]snellcfg.PSKInbound{in},
 		"outbounds":[]M{{"type":"direct","tag":"direct"}},
 		"route":M{"final":"direct"}}
 	data,err := json.Marshal(cfg)
@@ -103,7 +103,7 @@ func (s *SingBox) updateSnellPreviewLocked(users []model.UserSpec) error {
 	if len(users) != 0 {
 		cfg,err := snellPreviewConfig(s.nodeConfig,users)
 		if err != nil { return err }
-		for _,u := range cfg.Users { next = append(next,option.SnellUser{Name:u.Name,UserKey:u.UserKey}) }
+		for _,u := range cfg.Users { next = append(next,option.SnellUser{Name:u.Name,PSK:u.PSK}) }
 	}
 	oldMap,newMap := buildUserMap(s.users),buildUserMap(users)
 	union := make(map[string]int,len(oldMap)+len(newMap))

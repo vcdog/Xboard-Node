@@ -15,11 +15,18 @@ import (
 	"github.com/cedar2025/xboard-node/internal/kernel"
 	"github.com/cedar2025/xboard-node/internal/model"
 	snellcfg "github.com/cedar2025/xboard-node/internal/snell"
+	snellproto "github.com/sagernet/sing-snell"
+	"github.com/sagernet/sing-snell/snellv4"
 	"github.com/sagernet/sing-snell/snellv6"
 	singM "github.com/sagernet/sing/common/metadata"
 )
 
 func TestSnellPreviewNodeTraffic(t *testing.T) {
+	for _,tc:=range []struct{version int;mode,name string}{{5,"","v5"},{6,"default","v6-default"},{6,"unshaped","v6-unshaped"}} {
+		t.Run(tc.name,func(t *testing.T){runPSKNodeTraffic(t,tc.version,tc.mode)})
+	}
+}
+func runPSKNodeTraffic(t *testing.T,version int,mode string) {
 	target,err := net.Listen("tcp4","127.0.0.1:0")
 	if err != nil { t.Fatal(err) }
 	defer target.Close()
@@ -36,17 +43,24 @@ func TestSnellPreviewNodeTraffic(t *testing.T) {
 	_ = probe.Close()
 	a := model.UserSpec{ID:1,UUID:"aaaaaaaa-1111-2222-3333-444444444444"}
 	b := model.UserSpec{ID:2,UUID:"bbbbbbbb-5555-6666-7777-888888888888"}
-	psk := strings.Repeat("p",64)
-	nc := &model.NodeSpec{Protocol:"snell",ListenIP:"127.0.0.1",ServerPort:port,Version:6,
-		SnellPreview:&model.SnellPreviewSpec{NodeID:60,ServerPSK:psk,Mode:"default"}}
+	secret := strings.Repeat("ab",32)
+	v6mode,err:=snellv6.ParseMode(mode)
+	if err!=nil{t.Fatal(err)}
+	nc := &model.NodeSpec{Protocol:"snell",ListenIP:"127.0.0.1",ServerPort:port,Version:version,
+		SnellPreview:&model.SnellPreviewSpec{NodeID:60,DerivationKey:secret,Mode:mode}}
 	s := New(config.KernelConfig{Type:"singbox",ConfigDir:t.TempDir(),LogLevel:"error"})
 	if err = s.Start(nc,[]model.UserSpec{a,b},kernel.TLSCert{}); err != nil { t.Fatal(err) }
 	defer s.Stop()
 	connect := func(u model.UserSpec) net.Conn {
 		t.Helper()
-		key,e := snellcfg.UserKey(60,u.UUID)
+		key,e := snellcfg.IndependentPSK(60,int64(u.ID),u.UUID,secret)
 		if e != nil { t.Fatal(e) }
-		client,e := snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(psk),UserKey:[]byte(key),Mode:snellv6.ModeDefault})
+		var client snellproto.Method
+		if version==5 {
+			client,e=snellv4.NewClient(snellv4.ClientOptions{PSK:[]byte(key)})
+		}else{
+			client,e=snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(key),Mode:v6mode})
+		}
 		if e != nil { t.Fatal(e) }
 		raw,e := net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(port)),3*time.Second)
 		if e != nil { t.Fatal(e) }

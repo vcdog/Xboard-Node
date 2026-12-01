@@ -51,7 +51,9 @@ type NodeSpec struct {
 
 type SnellPreviewSpec struct {
 	NodeID int64
+	// ServerPSK is retained only to reject old shared-PSK configurations.
 	ServerPSK string
+	DerivationKey string `json:"-"`
 	Mode string
 }
 

@@ -1,0 +1,36 @@
+name: Snell dev2 PSK Node integration
+on:
+  push:
+    branches: ["feature/snell-psk-dev2"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -race -count=1 ./internal/snell
+  native-psk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: vcdog/sing-box
+          ref: 0a31ea6986220e28816cc71fc8ada58c1c282732
+          path: snell-core-checkout
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+      - run: bash -n scripts/snell-dev2-node-psk.sh
+      - name: Native PSK Node traffic and revocation tests
+        run: bash scripts/snell-dev2-node-psk.sh snell-core-checkout
+      - name: Verify tracked module files
+        if: always()
+        run: git diff --exit-code -- go.mod go.sum
