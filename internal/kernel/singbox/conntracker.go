@@ -209,6 +209,9 @@ func (t *ConnTracker) RoutedConnection(
 	metadata adapter.InboundContext,
 	_ adapter.Rule, _ adapter.Outbound,
 ) net.Conn {
+	if metadata.InboundType == "snell" {
+		return t.routedSnellTCP(ctx, conn, metadata)
+	}
 	uuid := metadata.User
 	sourceIP := metadata.Source.Addr.String()
 
@@ -267,6 +270,11 @@ func (t *ConnTracker) RoutedPacketConnection(
 	metadata adapter.InboundContext,
 	_ adapter.Rule, _ adapter.Outbound,
 ) N.PacketConn {
+	if metadata.InboundType == "snell" {
+		// TCP-only integration gate until packet accounting is verified.
+		_ = conn.Close()
+		return &snellDeniedPacket{PacketConn:conn}
+	}
 	uuid := metadata.User
 	sourceIP := metadata.Source.Addr.String()
 

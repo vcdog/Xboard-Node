@@ -92,6 +92,12 @@ func (s *SingBox) Protocols() []string {
 func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if nodeConfig != nil && nodeConfig.Protocol == "snell" {
+		return s.startSnellPreviewLocked(nodeConfig, users, tls)
+	}
+	if s.nodeConfig != nil && s.nodeConfig.Protocol == "snell" && s.box != nil {
+		return fmt.Errorf("snell: stop preview before changing protocol")
+	}
 
 	cfgMap := buildConfig(s.cfg, nodeConfig, users, tls)
 	data, err := json.Marshal(cfgMap)
@@ -195,6 +201,9 @@ func recycleOldBox(oldBox *box.Box, oldCancel context.CancelFunc, oldCtx context
 func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if (nodeConfig != nil && nodeConfig.Protocol == "snell") || (s.nodeConfig != nil && s.nodeConfig.Protocol == "snell") {
+		return s.reloadSnellPreviewLocked(nodeConfig, users, tls)
+	}
 
 	if s.box == nil {
 		return fmt.Errorf("not running")
@@ -502,6 +511,11 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 
 	toAdd, toRemove := kernel.UserDiff(s.users, users)
 	added, removed = len(toAdd), len(toRemove)
+	if s.nodeConfig != nil && s.nodeConfig.Protocol == "snell" {
+		if err = s.reloadInboundsLocked(users); err != nil { return 0, 0, err }
+		s.users = append([]model.UserSpec(nil), users...)
+		return
+	}
 
 	if added == 0 && removed == 0 {
 		// Only limits may have changed — update tracker map.
@@ -522,6 +536,9 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 // reloadInboundsLocked hot-swaps inbound users using UpdatableInbound.
 // Must be called with s.mu held.
 func (s *SingBox) reloadInboundsLocked(users []model.UserSpec) error {
+	if s.nodeConfig != nil && s.nodeConfig.Protocol == "snell" {
+		return s.updateSnellPreviewLocked(users)
+	}
 	cfgMap := buildConfig(s.cfg, s.nodeConfig, users, s.tls)
 	data, err := json.Marshal(cfgMap)
 	if err != nil {
@@ -637,6 +654,13 @@ func (s *SingBox) CloseConnection(_ context.Context, connID string) error {
 
 // CloseUserConnections terminates all connections for a user UUID.
 func (s *SingBox) CloseUserConnections(_ context.Context, uuid string) error {
+	s.mu.Lock()
+	if s.nodeConfig != nil && s.nodeConfig.Protocol == "snell" && s.box != nil {
+		err := s.closeSnellPreviewUserLocked(uuid)
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Unlock()
 	ct := s.connTrackerSafe()
 	if ct == nil {
 		return nil

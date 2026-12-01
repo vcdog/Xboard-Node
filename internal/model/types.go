@@ -3,6 +3,8 @@ package model
 import "github.com/cedar2025/xboard-node/internal/config"
 
 type NodeSpec struct {
+	// SnellPreview is local/test-only; panel JSON must not populate it.
+	SnellPreview *SnellPreviewSpec `json:"-"`
 	Protocol        string
 	ListenIP        string
 	ServerPort      int
@@ -45,6 +47,12 @@ type NodeSpec struct {
 
 	Multiplex           *MultiplexConfig
 	AcceptProxyProtocol bool
+}
+
+type SnellPreviewSpec struct {
+	NodeID int64
+	ServerPSK string
+	Mode string
 }
 
 type OutboundConfig struct {

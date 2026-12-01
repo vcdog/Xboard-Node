@@ -1,0 +1,133 @@
+//go:build xboard_snell_preview
+
+package singbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strconv"
+
+	"github.com/cedar2025/xboard-node/internal/kernel"
+	"github.com/cedar2025/xboard-node/internal/model"
+	snellcfg "github.com/cedar2025/xboard-node/internal/snell"
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/option"
+	singJSON "github.com/sagernet/sing/common/json"
+)
+
+func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.Inbound, error) {
+	if n == nil || n.Protocol != "snell" || n.SnellPreview == nil ||
+		(n.ListenIP != "" && n.ListenIP != "127.0.0.1") || n.TLS != 0 {
+		return snellcfg.Inbound{}, errors.New("snell: local loopback preview only")
+	}
+	list := make([]snellcfg.User, len(users))
+	for i,u := range users { list[i] = snellcfg.User{ID:int64(u.ID), UUID:u.UUID} }
+	return snellcfg.BuildPreview(snellcfg.Config{
+		NodeID:n.SnellPreview.NodeID, Port:n.ServerPort, Version:n.Version,
+		ServerPSK:n.SnellPreview.ServerPSK, Mode:n.SnellPreview.Mode,
+	}, list)
+}
+
+func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
+	if s.box != nil { return errors.New("snell: preview must start on a stopped instance") }
+	// A closed, local-only fixture; panel dispatch and custom routing are
+	// not enabled yet. Do not merge arbitrary custom inbounds.
+	if s.cfg.CustomConfig != "" || len(s.cfg.CustomOutbound) != 0 || len(s.cfg.CustomRoute) != 0 ||
+		len(n.CustomOutbounds) != 0 || len(n.CustomRoutes) != 0 || len(n.CustomRouteRules) != 0 || len(n.Routes) != 0 {
+		return errors.New("snell: custom routing is not enabled in preview")
+	}
+	in,err := snellPreviewConfig(n,users)
+	if err != nil { return err }
+	cfg := M{"log":M{"level":"error"}, "inbounds":[]snellcfg.Inbound{in},
+		"outbounds":[]M{{"type":"direct","tag":"direct"}},
+		"route":M{"final":"direct"}}
+	data,err := json.Marshal(cfg)
+	if err != nil { return err }
+	ctx,cancel := context.WithCancel(context.Background())
+	ctx = include.Context(ctx)
+	opts,err := singJSON.UnmarshalExtendedContext[option.Options](ctx,data)
+	if err != nil { cancel(); return errors.New("snell: failed to parse preview config") }
+	instance,err := box.New(box.Options{Context:ctx,Options:opts})
+	if err != nil { cancel(); return fmt.Errorf("create snell preview: %w",err) }
+	ct := NewConnTracker(0)
+	ct.SetUserMap(buildUserMap(users))
+	if s.speedLimitFunc != nil { ct.SetSpeedLimitFunc(s.speedLimitFunc) }
+	if s.deviceLimitFunc != nil { ct.SetDeviceLimitFunc(s.deviceLimitFunc) }
+	// Mandatory: install the tracker before opening the listener.
+	instance.Router().AppendTracker(ct)
+	if err = instance.Start(); err != nil {
+		_ = instance.Close()
+		cancel()
+		return fmt.Errorf("start snell preview: %w",err)
+	}
+	nc := *n
+	spec := *n.SnellPreview
+	nc.SnellPreview = &spec
+	s.box,s.ctx,s.cancel = instance,ctx,cancel
+	s.users = append([]model.UserSpec(nil),users...)
+	s.nodeConfig,s.tls = &nc,tls
+	s.connTracker,s.trackerRegistered = ct,true
+	return nil
+}
+
+func (s *SingBox) reloadSnellPreviewLocked(n *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
+	if s.box == nil || s.nodeConfig == nil || s.nodeConfig.Protocol != "snell" ||
+		!reflect.DeepEqual(s.nodeConfig,n) || !reflect.DeepEqual(s.tls,tls) {
+		return errors.New("snell: config change requires planned restart; only user updates supported")
+	}
+	if err := s.updateSnellPreviewLocked(users); err != nil { return err }
+	s.users = append([]model.UserSpec(nil),users...)
+	return nil
+}
+
+func (s *SingBox) snellPreviewInboundLocked() (adapter.Inbound,error) {
+	if s.box == nil || s.nodeConfig == nil || s.nodeConfig.SnellPreview == nil {
+		return nil,errors.New("snell: preview not running")
+	}
+	in,ok := s.box.Inbound().Get("snell-"+strconv.FormatInt(s.nodeConfig.SnellPreview.NodeID,10))
+	if !ok || in.Type() != "snell" { return nil,errors.New("snell: managed inbound missing") }
+	return in,nil
+}
+
+func (s *SingBox) updateSnellPreviewLocked(users []model.UserSpec) error {
+	in,err := s.snellPreviewInboundLocked()
+	if err != nil { return err }
+	updater,ok := in.(adapter.UpdatableInbound[option.SnellUser])
+	if !ok || s.connTracker == nil { return errors.New("snell: missing user updater or tracker") }
+	next := make([]option.SnellUser,0,len(users))
+	if len(users) != 0 {
+		cfg,err := snellPreviewConfig(s.nodeConfig,users)
+		if err != nil { return err }
+		for _,u := range cfg.Users { next = append(next,option.SnellUser{Name:u.Name,UserKey:u.UserKey}) }
+	}
+	oldMap,newMap := buildUserMap(s.users),buildUserMap(users)
+	union := make(map[string]int,len(oldMap)+len(newMap))
+	for uuid,id := range oldMap { union[uuid] = id }
+	for uuid,id := range newMap {
+		if old,ok := union[uuid]; ok && old != id { return errors.New("snell: UUID reassigned to different user ID") }
+		union[uuid] = id
+	}
+	// New users must have accounting entries before authentication is
+	// published. Retain old counters while removed transports drain.
+	s.connTracker.SetUserMap(union)
+	if err := updater.UpdateUsers(next); err != nil {
+		s.connTracker.SetUserMap(oldMap)
+		return err
+	}
+	s.connTracker.SetUserMap(newMap)
+	return nil
+}
+
+func (s *SingBox) closeSnellPreviewUserLocked(uuid string) error {
+	in,err := s.snellPreviewInboundLocked()
+	if err != nil { return err }
+	closer,ok := in.(interface{ CloseUserTransports(string) int })
+	if !ok { return errors.New("snell: physical transport close unavailable") }
+	closer.CloseUserTransports(uuid)
+	return nil
+}
