@@ -1,0 +1,138 @@
+package snell
+
+import (
+ "bytes"
+ "context"
+ "crypto/rand"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "io"
+ "net/http"
+ "net/url"
+ "regexp"
+ "time"
+)
+
+var controlTokenPattern=regexp.MustCompile(`^[a-f0-9]{64}$`)
+var reportIDPattern=regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+type ControlClient struct {
+ origin string
+ token string
+ scopeID,nodeID int64
+ http *http.Client
+}
+
+type SnapshotUser struct {
+ ID int64 `json:"id"`
+ UUID string `json:"uuid"`
+ SpeedLimit int `json:"speed_limit"`
+ DeviceLimit int `json:"device_limit"`
+}
+type Snapshot struct {
+ ScopeID int64 `json:"scope_id"`
+ NodeID int64 `json:"node_id"`
+ Nonce string `json:"nonce"`
+ LeaseSeconds int `json:"lease_seconds"`
+ Version int `json:"version"`
+ Mode string `json:"mode"`
+ Port int `json:"port"`
+ DerivationKey string `json:"derivation_key"`
+ Users []SnapshotUser `json:"users"`
+ Deadline time.Time `json:"-"`
+}
+
+func NewControlClient(origin,token string,scopeID,nodeID int64)(*ControlClient,error){
+ u,e:=url.Parse(origin)
+ if e!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.RawQuery!=""||u.Fragment!=""||(u.Path!=""&&u.Path!="/")||u.RawPath!=""||!controlTokenPattern.MatchString(token)||scopeID<=0||nodeID<=0{
+  return nil,errors.New("snell: invalid HTTPS control configuration")
+ }
+ transport:=http.DefaultTransport.(*http.Transport).Clone()
+ transport.Proxy=nil
+ return &ControlClient{origin:"https://"+u.Host,token:token,scopeID:scopeID,nodeID:nodeID,http:&http.Client{
+  Transport:transport,Timeout:5*time.Second,
+  CheckRedirect:func(*http.Request,[]*http.Request)error{return errors.New("snell: control redirects forbidden")},
+ }},nil
+}
+
+func randomID()(string,error){var b [16]byte;_,e:=rand.Read(b[:]);return hex.EncodeToString(b[:]),e}
+
+func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
+ data,e:=json.Marshal(body);if e!=nil{return errors.New("snell: encode control request")}
+ if len(data)>524288{return errors.New("snell: control request too large")}
+ req,e:=http.NewRequestWithContext(ctx,http.MethodPost,c.origin+"/api/v2/server/snell/native/"+path,bytes.NewReader(data))
+ if e!=nil{return errors.New("snell: invalid control request")}
+ req.Header.Set("Authorization","Bearer "+c.token)
+ req.Header.Set("Content-Type","application/json")
+ req.Header.Set("Accept","application/json")
+ res,e:=c.http.Do(req)
+ if e!=nil{return errors.New("snell: control request failed")}
+ defer res.Body.Close()
+ if res.StatusCode!=http.StatusOK{return errors.New("snell: control rejected request")}
+ raw,e:=io.ReadAll(io.LimitReader(res.Body,1048577))
+ if e!=nil||len(raw)>1048576{return errors.New("snell: control response too large or unreadable")}
+ d:=json.NewDecoder(bytes.NewReader(raw));d.DisallowUnknownFields()
+ if e=d.Decode(out);e!=nil{return errors.New("snell: invalid control response")}
+ var extra any
+ if d.Decode(&extra)!=io.EOF{return errors.New("snell: trailing control response")}
+ return nil
+}
+
+func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
+ start:=time.Now()
+ nonce,e:=randomID();if e!=nil{return Snapshot{},e}
+ var s Snapshot
+ if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`}{c.nodeID,nonce},&s);e!=nil{return Snapshot{},e}
+ if s.ScopeID!=c.scopeID||s.NodeID!=c.nodeID||s.Nonce!=nonce||s.LeaseSeconds<1||s.LeaseSeconds>60||s.Users==nil||len(s.Users)>MaxPSKPreviewUsers||
+  s.Port<1024||s.Port>65535||!derivationKeyPattern.MatchString(s.DerivationKey)||(s.Version!=5&&s.Version!=6)||
+  (s.Mode!="default"&&s.Mode!="unshaped")||(s.Version==5&&s.Mode!="default"){
+  return Snapshot{},errors.New("snell: invalid scope, nonce or snapshot fields")
+ }
+ ids:=map[int64]bool{};uuids:=map[string]bool{}
+ for _,u:=range s.Users{
+  if u.ID<=0||int64(int(u.ID))!=u.ID||!uuidPattern.MatchString(u.UUID)||ids[u.ID]||uuids[u.UUID]||u.SpeedLimit<0||u.SpeedLimit>100000||u.DeviceLimit<0||u.DeviceLimit>100000{
+   return Snapshot{},errors.New("snell: invalid snapshot user")
+  }
+  ids[u.ID],uuids[u.UUID]=true,true
+ }
+ // Relative monotonic deadline from request START, not receive time.
+ s.Deadline=start.Add(time.Duration(s.LeaseSeconds)*time.Second)
+ if !time.Now().Before(s.Deadline){return Snapshot{},errors.New("snell: expired snapshot")}
+ return s,nil
+}
+
+// RunLease serializes refresh and local apply/revoke. Request timeout is
+// bounded by the current lease. Callbacks must be local and bounded; a
+// blocked runtime update/stop is a separate failure mode to test in UAT.
+func(c *ControlClient) RunLease(ctx context.Context,interval time.Duration,apply func(Snapshot)error,revoke func()error) error{
+ if interval<=0||interval>15*time.Second||apply==nil||revoke==nil{return errors.New("snell: invalid refresh policy")}
+ if err:=revoke();err!=nil{return err}
+ var deadline time.Time
+ active:=false
+ defer func(){if active{_ = revoke()}}()
+ for ctx.Err()==nil{
+  if active&&!time.Now().Before(deadline){if e:=revoke();e!=nil{return e};active=false}
+  reqCtx,cancel:=context.WithTimeout(ctx,5*time.Second)
+  if active{cancel();reqCtx,cancel=context.WithDeadline(ctx,minTime(deadline,time.Now().Add(5*time.Second)))}
+  s,e:=c.Fetch(reqCtx);cancel()
+  if e==nil&&ctx.Err()==nil{
+   // Never publish a late result. Revoke the previous ACL first if
+   // its lease elapsed during fetch.
+   if active&&!time.Now().Before(deadline){if e=revoke();e!=nil{return e};active=false}
+   if time.Now().Before(s.Deadline){
+    active=true
+    if e=apply(s);e!=nil{return e}
+    deadline=s.Deadline
+   }
+  }
+  if active&&!time.Now().Before(deadline){if e=revoke();e!=nil{return e};active=false}
+  delay:=interval
+  if active{delay=min(delay,time.Until(deadline))}
+  timer:=time.NewTimer(max(delay,0))
+  select{case <-ctx.Done():timer.Stop();case <-timer.C:}
+ }
+ if active{if e:=revoke();e!=nil{return e};active=false}
+ return ctx.Err()
+}
+func minTime(a,b time.Time)time.Time{if a.Before(b){return a};return b}

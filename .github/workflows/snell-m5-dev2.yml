@@ -1,0 +1,33 @@
+name: Snell M5 node control plane
+on:
+  push:
+    branches: ["feature/snell-m5-dev2"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  control-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -race -count=1 -v ./internal/snell
+  native-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: vcdog/sing-box
+          ref: 7c011db9784758099c8ad24f2d728a2b11fc7088
+          path: snell-core-checkout
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+      - run: bash scripts/snell-dev2-node-psk.sh snell-core-checkout
+      - if: always()
+        run: git diff --exit-code -- go.mod go.sum
