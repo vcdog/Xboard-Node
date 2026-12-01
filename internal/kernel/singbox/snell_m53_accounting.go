@@ -1,0 +1,72 @@
+//go:build xboard_snell_preview && linux
+
+package singbox
+
+import (
+ "context"
+ "errors"
+ "sync"
+ "time"
+
+ snellcfg "github.com/cedar2025/xboard-node/internal/snell"
+)
+
+// Explicit gated local preview runner. Captures the real ConnTracker
+// periodically, atomically stages cumulative checkpoints and reports,
+// stops serving on reporting failure, and flushes on orderly shutdown.
+// No production CLI/dispatcher is registered.
+func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,udp bool)(retErr error){
+ if client==nil||s.IsRunning()||sample<100*time.Millisecond||sample>5*time.Second{return errors.New("snell: invalid local accounting runner")}
+ reporter,err:=snellcfg.OpenAccountingReporter(client,dir);if err!=nil{return err}
+ defer reporter.Close()
+ if err=reporter.Begin(ctx);err!=nil{return err}
+ runCtx,cancel:=context.WithCancel(ctx)
+ defer cancel()
+ grants:=map[int64]string{}
+ var grantMu sync.Mutex
+ beforeApply:=func(snapshot snellcfg.Snapshot)error{
+  if !client.IsBillingPreview(){return nil}
+  grantMu.Lock();defer grantMu.Unlock()
+  // Do not mix two billing epochs in one cumulative user counter.
+  // Previously authorized grants stay available for final historical deltas.
+  for _,u:=range snapshot.Users{if old,ok:=grants[u.ID];ok&&old!=u.GrantID{return errors.New("snell: billing epoch changed; revoke and reconcile before restart")}}
+  for _,u:=range snapshot.Users{grants[u.ID]=u.GrantID}
+  return nil
+ }
+ capture:=func(ct *ConnTracker)error{
+  if ct==nil{return nil}
+  totals,_,_:=ct.GetUserTraffic()
+  grantMu.Lock()
+  copied:=make(map[int64]string,len(grants));for id,g:=range grants{copied[id]=g}
+  grantMu.Unlock()
+  return reporter.Capture(totals,copied)
+ }
+ done:=make(chan error,1)
+ go func(){
+  ticker:=time.NewTicker(sample);defer ticker.Stop()
+  for{
+   select{
+   case <-runCtx.Done():done<-nil;return
+   case <-ticker.C:
+    if e:=capture(s.connTrackerSafe());e!=nil{done<-e;cancel();return}
+    if e:=reporter.Drain(runCtx);e!=nil{
+     if runCtx.Err()!=nil{done<-nil}else{done<-e;cancel()}
+     return
+    }
+   }
+  }
+ }()
+ finish:=func(){
+  cancel()
+  collectErr:=<-done
+  ct:=s.connTrackerSafe()
+  s.Stop() // revoke/close and best-effort drain before final capture
+  finalErr:=capture(ct)
+  if finalErr==nil{flushCtx,stop:=context.WithTimeout(context.Background(),5*time.Second);finalErr=reporter.Drain(flushCtx);stop()}
+  retErr=errors.Join(retErr,collectErr,finalErr)
+ }
+ // runM5Local invokes finish only after checking it owns a stopped box.
+ // This caller already checked and owns this dedicated instance.
+ err=s.runM5Local(runCtx,client,refresh,beforeApply,finish,udp)
+ return errors.Join(retErr,err)
+}

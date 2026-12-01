@@ -18,6 +18,11 @@ import (
 // service or existing machine dispatcher. It binds only loopback and keeps
 // the initial node config immutable for this process.
 func(s *SingBox) RunM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration)error{
+ if client!=nil&&client.IsBillingPreview(){return errors.New("snell: billing requires durable accounting runner")}
+ return s.runM5Local(ctx,client,interval,nil,nil,false)
+}
+
+func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(snellcfg.Snapshot)error,finish func(),udp bool)error{
  if client==nil||s.IsRunning(){return errors.New("snell: fresh local preview required")}
  limits:=limiter.New()
  speed:=limiter.NewSpeedTracker(limits)
@@ -36,8 +41,10 @@ func(s *SingBox) RunM5Local(ctx context.Context,client *snellcfg.ControlClient,i
  apply:=func(snapshot snellcfg.Snapshot)error{
   if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired")}
   next:=&model.NodeSpec{Protocol:"snell",ListenIP:"127.0.0.1",ServerPort:snapshot.Port,Version:snapshot.Version,
-   SnellPreview:&model.SnellPreviewSpec{NodeID:snapshot.NodeID,DerivationKey:snapshot.DerivationKey,Mode:snapshot.Mode}}
+   SnellPreview:&model.SnellPreviewSpec{NodeID:snapshot.NodeID,DerivationKey:snapshot.DerivationKey,Mode:snapshot.Mode,EnableUDP:udp}}
   if spec!=nil&&!reflect.DeepEqual(spec,next){return errors.New("snell: preview config changed; restart required")}
+  if beforeApply!=nil{if e:=beforeApply(snapshot);e!=nil{return e}}
+  if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired before apply")}
   users:=make([]model.UserSpec,0,len(snapshot.Users))
   for _,u:=range snapshot.Users{users=append(users,model.UserSpec{ID:int(u.ID),UUID:u.UUID,SpeedLimit:u.SpeedLimit,DeviceLimit:u.DeviceLimit})}
   // Existing connections cache limiters. Conservatively revoke all on
@@ -65,6 +72,6 @@ func(s *SingBox) RunM5Local(ctx context.Context,client *snellcfg.ControlClient,i
   previous=users
   return nil
  }
- defer s.Stop()
+ if finish==nil{defer s.Stop()}else{defer finish()}
  return client.RunLease(ctx,interval,apply,revoke)
 }

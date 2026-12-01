@@ -24,6 +24,7 @@ type ControlClient struct {
  token string
  scopeID,nodeID int64
  http *http.Client
+ billing bool
 }
 
 type SnapshotUser struct {
@@ -31,6 +32,7 @@ type SnapshotUser struct {
  UUID string `json:"uuid"`
  SpeedLimit int `json:"speed_limit"`
  DeviceLimit int `json:"device_limit"`
+ GrantID string `json:"grant_id,omitempty"`
 }
 type Snapshot struct {
  ScopeID int64 `json:"scope_id"`
@@ -66,6 +68,11 @@ func NewControlClientWithRoots(origin,token string,scopeID,nodeID int64,roots *x
  }},nil
 }
 
+// BillingPreview explicitly opts into the separate UAT settlement contract.
+// The original observational client is unchanged.
+func(c *ControlClient) BillingPreview()*ControlClient{next:=*c;next.billing=true;return &next}
+func(c *ControlClient) IsBillingPreview()bool{return c.billing}
+
 func randomID()(string,error){var b [16]byte;_,e:=rand.Read(b[:]);return hex.EncodeToString(b[:]),e}
 
 func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
@@ -93,7 +100,7 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
  start:=time.Now()
  nonce,e:=randomID();if e!=nil{return Snapshot{},e}
  var s Snapshot
- if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`}{c.nodeID,nonce},&s);e!=nil{return Snapshot{},e}
+ if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`}{c.nodeID,nonce,c.billing},&s);e!=nil{return Snapshot{},e}
  if s.ScopeID!=c.scopeID||s.NodeID!=c.nodeID||s.Nonce!=nonce||s.LeaseSeconds<1||s.LeaseSeconds>60||s.Users==nil||len(s.Users)>MaxPSKPreviewUsers||
   s.Port<1024||s.Port>65535||!derivationKeyPattern.MatchString(s.DerivationKey)||(s.Version!=5&&s.Version!=6)||
   (s.Mode!="default"&&s.Mode!="unshaped")||(s.Version==5&&s.Mode!="default"){
@@ -104,6 +111,7 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
   if u.ID<=0||int64(int(u.ID))!=u.ID||!uuidPattern.MatchString(u.UUID)||ids[u.ID]||uuids[u.UUID]||u.SpeedLimit<0||u.SpeedLimit>100000||u.DeviceLimit<0||u.DeviceLimit>100000{
    return Snapshot{},errors.New("snell: invalid snapshot user")
   }
+  if c.billing {if !controlTokenPattern.MatchString(u.GrantID){return Snapshot{},errors.New("snell: missing billing grant")}}else if u.GrantID!=""{return Snapshot{},errors.New("snell: unexpected billing grant")}
   ids[u.ID],uuids[u.UUID]=true,true
  }
  // Relative monotonic deadline from request START, not receive time.

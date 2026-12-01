@@ -20,6 +20,7 @@ type TrafficReport struct{
  NodeID int64 `json:"node_id"`
  ReportID string `json:"report_id"`
  Rows []TrafficRow `json:"rows"`
+ Grants map[int64]string `json:"grants,omitempty"`
 }
 type Receipt struct{
  NodeID int64 `json:"node_id"`
@@ -37,25 +38,37 @@ func reportDigest(r TrafficReport)(string,error){
   if row.UserID<=last||row.Upload<0||row.Download<0||row.Upload>1<<40||row.Download>1<<40||(row.Upload==0&&row.Download==0){return "",errors.New("snell: invalid report row")}
   last=row.UserID
  }
- data,e:=json.Marshal(rows);if e!=nil{return "",e}
+ var data []byte
+ var e error
+ if r.Grants==nil {data,e=json.Marshal(rows)}else{
+  type billingRow struct{TrafficRow;GrantID string `json:"grant_id"`}
+  if len(r.Grants)!=len(rows){return "",errors.New("snell: grant count mismatch")}
+  billed:=make([]billingRow,0,len(rows))
+  for _,row:=range rows{g:=r.Grants[row.UserID];if !controlTokenPattern.MatchString(g){return "",errors.New("snell: invalid report grant")};billed=append(billed,billingRow{row,g})}
+  data,e=json.Marshal(billed)
+ }
+ if e!=nil{return "",e}
  h:=sha256.Sum256(data);return hex.EncodeToString(h[:]),nil
 }
 func NewTrafficReport(nodeID int64,rows []TrafficRow)(TrafficReport,error){
  id,e:=randomID();if e!=nil{return TrafficReport{},e}
- r:=TrafficReport{nodeID,id,append([]TrafficRow(nil),rows...)}
+ r:=TrafficReport{NodeID:nodeID,ReportID:id,Rows:append([]TrafficRow(nil),rows...)}
  if _,e=reportDigest(r);e!=nil{return TrafficReport{},e}
  return r,nil
 }
+// ReceiptDigest is the cross-language canonical report digest.
+func ReceiptDigest(r TrafficReport)(string,error){return reportDigest(r)}
 func verifyReceipt(r TrafficReport,a Receipt)error{
  digest,e:=reportDigest(r);if e!=nil{return e}
- if a.NodeID!=r.NodeID||a.ReportID!=r.ReportID||a.Digest!=digest||a.Charged||(a.Status!="recorded"&&a.Status!="duplicate"){return errors.New("snell: mismatched observational receipt")}
+ if a.NodeID!=r.NodeID||a.ReportID!=r.ReportID||a.Digest!=digest||a.Charged!=(r.Grants!=nil)||(a.Status!="recorded"&&a.Status!="duplicate"){return errors.New("snell: mismatched observational receipt")}
  return nil
 }
 func(c *ControlClient) Report(ctx context.Context,r TrafficReport)(Receipt,error){
- if r.NodeID!=c.nodeID{return Receipt{},errors.New("snell: report outside node scope")}
+ if r.NodeID!=c.nodeID||c.billing!=(r.Grants!=nil){return Receipt{},errors.New("snell: report outside node scope or accounting mode")}
  if _,e:=reportDigest(r);e!=nil{return Receipt{},e}
  var a Receipt
- if e:=c.post(ctx,"report",r,&a);e!=nil{return Receipt{},e}
+ path:="report";if c.billing{path="settle"}
+ if e:=c.post(ctx,path,r,&a);e!=nil{return Receipt{},e}
  if e:=verifyReceipt(r,a);e!=nil{return Receipt{},e}
  return a,nil
 }
