@@ -9,11 +9,13 @@ import (
  "os"
  "path/filepath"
  "sort"
+ "sync"
 
  "golang.org/x/sys/unix"
 )
 
 const maxAccountingPending=8
+const maxLiveAccountingPending=6 // reserve two slots for orderly final capture
 const maxAccountingState=8<<20
 
 type accountingState struct{
@@ -31,6 +33,8 @@ type accountingState struct{
 // the SAME fsynced file. A crash before a capture still loses uncheckpointed
 // bytes: this is bounded sampling, not a per-packet durable WAL.
 type AccountingReporter struct{
+ mu sync.Mutex
+ drainMu sync.Mutex
  client *ControlClient
  dir string
  lock *os.File
@@ -68,6 +72,8 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
 }
 func(a *AccountingReporter)path()string{return filepath.Join(a.dir,"traffic-state.json")}
 func(a *AccountingReporter)Close()error{
+ a.drainMu.Lock();defer a.drainMu.Unlock()
+ a.mu.Lock();defer a.mu.Unlock()
  if a.lock==nil{return nil}
  f:=a.lock;a.lock=nil
  return f.Close()
@@ -96,22 +102,39 @@ func(a *AccountingReporter)save(next accountingState)(err error){
 // Drain only removes an exact, verified ACK. Failed HTTP response retains
 // the same ID/body, including the original user billing grant.
 func(a *AccountingReporter)Drain(ctx context.Context)error{
- if a.poisoned||a.lock==nil{return errors.New("snell: accounting writer unavailable")}
- for len(a.state.Pending)>0{
+ // At most one HTTP sender. Do not hold the state lock during network IO:
+ // the sampler can durably append additional reports while the ACK is slow.
+ a.drainMu.Lock();defer a.drainMu.Unlock()
+ for{
   if err:=ctx.Err();err!=nil{return err}
-  if _,err:=a.client.Report(ctx,a.state.Pending[0]);err!=nil{return err}
+  a.mu.Lock()
+  if a.poisoned||a.lock==nil{a.mu.Unlock();return errors.New("snell: accounting writer unavailable")}
+  if len(a.state.Pending)==0{a.mu.Unlock();return nil}
+  report:=a.state.Pending[0]
+  a.mu.Unlock()
+  if _,err:=a.client.Report(ctx,report);err!=nil{return err}
+  a.mu.Lock()
+  if a.poisoned||a.lock==nil||len(a.state.Pending)==0||a.state.Pending[0].ReportID!=report.ReportID{
+   a.mu.Unlock();return errors.New("snell: accounting ACK state changed")
+  }
   next:=a.state
   next.Pending=append([]TrafficReport(nil),a.state.Pending[1:]...)
-  if err:=a.save(next);err!=nil{return err}
+  err:=a.save(next)
+  a.mu.Unlock()
+  if err!=nil{return err}
  }
- return nil
 }
 
 // Begin must run BEFORE starting a fresh ConnTracker. Outstanding reports
 // from the old process are drained before resetting the cumulative baseline.
 func(a *AccountingReporter)Begin(ctx context.Context)error{
- if a.begun{return errors.New("snell: tracker generation already started")}
+ a.mu.Lock()
+ begun:=a.begun
+ a.mu.Unlock()
+ if begun{return errors.New("snell: tracker generation already started")}
  if err:=a.Drain(ctx);err!=nil{return err}
+ a.mu.Lock();defer a.mu.Unlock()
+ if a.begun{return errors.New("snell: tracker generation already started")}
  id,err:=randomID();if err!=nil{return err}
  next:=a.state;next.Generation=id;next.Totals=map[int64][2]int64{}
  if err=a.save(next);err!=nil{return err}
@@ -123,6 +146,16 @@ func(a *AccountingReporter)Begin(ctx context.Context)error{
 // previous report is awaiting ACK. Regressions must be reconciled, never
 // interpreted as a new generation while the process is alive.
 func(a *AccountingReporter)Capture(totals map[int][2]int64,grants map[int64]string)error{
+ return a.capture(totals,grants,maxLiveAccountingPending)
+}
+// CaptureFinal is called after the listener has stopped and the background
+// sampler/sender joined. Reserved slots reduce, not eliminate, the loss
+// risk on a full queue or failed filesystem.
+func(a *AccountingReporter)CaptureFinal(totals map[int][2]int64,grants map[int64]string)error{
+ return a.capture(totals,grants,maxAccountingPending)
+}
+func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]string,limit int)error{
+ a.mu.Lock();defer a.mu.Unlock()
  if !a.begun||a.poisoned||a.lock==nil{return errors.New("snell: accounting generation unavailable")}
  current:=make(map[int64][2]int64,len(totals))
  for uid,v:=range totals{if uid<=0||v[0]<0||v[1]<0{return errors.New("snell: invalid counters")};current[int64(uid)]=v}
@@ -148,7 +181,7 @@ func(a *AccountingReporter)Capture(totals map[int][2]int64,grants map[int64]stri
   }
   if _,err=reportDigest(r);err!=nil{return err}
   next.Pending=append(next.Pending,r)
-  if len(next.Pending)>maxAccountingPending{return errors.New("snell: pending report capacity exhausted")}
+  if len(next.Pending)>limit{return errors.New("snell: pending report capacity exhausted")}
   rows=rows[n:]
  }
  next.Totals=current

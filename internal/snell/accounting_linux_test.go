@@ -10,6 +10,8 @@ import (
  "net/http"
  "os"
  "os/exec"
+ "path/filepath"
+ "time"
  "reflect"
  "strings"
  "sync"
@@ -89,4 +91,70 @@ func TestM53CheckpointAbruptProcessExit(t *testing.T){
  a,e:=OpenAccountingReporter(client.BillingPreview(),dir);if e!=nil{t.Fatal(e)}
  defer a.Close()
  if len(a.state.Pending)!=1||a.state.Totals[1]!=[2]int64{7,19}||a.state.Pending[0].Rows[0]!=(TrafficRow{1,7,19}){t.Fatal("abrupt exit lost committed checkpoint")}
+}
+
+func TestM53SlowACKDoesNotBlockCheckpoint(t *testing.T){
+ received:=make(chan struct{},1)
+ release:=make(chan struct{})
+ var once sync.Once
+ unblock:=func(){once.Do(func(){close(release)})}
+ defer unblock()
+ c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  var got TrafficReport
+  if e:=json.NewDecoder(r.Body).Decode(&got);e!=nil{t.Error(e);w.WriteHeader(400);return}
+  select{case received<-struct{}{}:default:}
+  <-release
+  digest,e:=ReceiptDigest(got);if e!=nil{t.Error(e);w.WriteHeader(400);return}
+  _=json.NewEncoder(w).Encode(Receipt{NodeID:got.NodeID,ReportID:got.ReportID,Digest:digest,Status:"recorded",Charged:true})
+ }))
+ // testControl closes server in cleanup; release must precede that cleanup.
+ c=c.BillingPreview()
+ dir:=t.TempDir();if e:=os.Chmod(dir,0700);e!=nil{t.Fatal(e)}
+ a,e:=OpenAccountingReporter(c,dir);if e!=nil{t.Fatal(e)}
+ defer a.Close()
+ ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+ if e=a.Begin(ctx);e!=nil{t.Fatal(e)}
+ grants:=map[int64]string{1:strings.Repeat("b",64)}
+ if e=a.Capture(map[int][2]int64{1:{3,9}},grants);e!=nil{t.Fatal(e)}
+ done:=make(chan error,1)
+ go func(){done<-a.Drain(ctx)}()
+ defer unblock()
+ select{case <-received:case <-ctx.Done():t.Fatal("HTTP sender did not start")}
+ captured:=make(chan error,1)
+ go func(){captured<-a.Capture(map[int][2]int64{1:{7,19}},grants)}()
+ select{case e:=<-captured:if e!=nil{t.Fatal(e)}
+ case <-time.After(time.Second):unblock();t.Fatal("slow ACK blocked durable checkpoint")}
+ raw,e:=os.ReadFile(filepath.Join(dir,"traffic-state.json"));if e!=nil{t.Fatal(e)}
+ var disk accountingState
+ if e=json.Unmarshal(raw,&disk);e!=nil||len(disk.Pending)!=2||disk.Totals[1]!=[2]int64{7,19}{t.Fatal("new checkpoint not durable during network wait")}
+ unblock()
+ if e=<-done;e!=nil{t.Fatal(e)}
+ if len(a.state.Pending)!=0||a.state.Totals[1]!=[2]int64{7,19}{t.Fatal("ACK overwrote newer checkpoint")}
+}
+
+func TestM53QueueReserveAndFailedPublication(t *testing.T){
+ c,e:=NewControlClient("https://example.invalid",strings.Repeat("a",64),1,11);if e!=nil{t.Fatal(e)}
+ dir:=t.TempDir();if e=os.Chmod(dir,0700);e!=nil{t.Fatal(e)}
+ a,e:=OpenAccountingReporter(c.BillingPreview(),dir);if e!=nil{t.Fatal(e)}
+ defer a.Close()
+ if e=a.Begin(context.Background());e!=nil{t.Fatal(e)}
+ grants:=map[int64]string{1:strings.Repeat("b",64)}
+ for i:=int64(1);i<=maxLiveAccountingPending;i++{if e=a.Capture(map[int][2]int64{1:{i,i}},grants);e!=nil{t.Fatal(e)}}
+ if e=a.Capture(map[int][2]int64{1:{7,7}},grants);e==nil{t.Fatal("live queue consumed final reserve")}
+ if e=a.CaptureFinal(map[int][2]int64{1:{7,7}},grants);e!=nil{t.Fatal(e)}
+ path:=a.path()
+ saved:=path+".fixture-saved"
+ if e=os.Rename(path,saved);e!=nil{t.Fatal(e)}
+ if e=os.Mkdir(path,0700);e!=nil{t.Fatal(e)}
+ // A directory in place of the destination injects a deterministic
+ // publication error, not a real ENOSPC/power-loss test.
+ if e=a.CaptureFinal(map[int][2]int64{1:{8,8}},grants);e==nil||!a.poisoned{t.Fatal("failed publication was not fail-closed")}
+ if a.state.Totals[1]!=[2]int64{7,7}||len(a.state.Pending)!=7{t.Fatal("failed save advanced in-memory checkpoint")}
+ if e=os.Remove(path);e!=nil{t.Fatal(e)}
+ if e=os.Rename(saved,path);e!=nil{t.Fatal(e)}
+ if e=a.CaptureFinal(map[int][2]int64{1:{8,8}},grants);e==nil{t.Fatal("poisoned writer resumed without reopening")}
+ if e=a.Close();e!=nil{t.Fatal(e)}
+ recovered,e:=OpenAccountingReporter(c.BillingPreview(),dir);if e!=nil{t.Fatal(e)}
+ defer recovered.Close()
+ if recovered.state.Totals[1]!=[2]int64{7,7}||len(recovered.state.Pending)!=7{t.Fatal("committed checkpoint not recovered")}
 }

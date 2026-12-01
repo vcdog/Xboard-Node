@@ -33,22 +33,35 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
   for _,u:=range snapshot.Users{grants[u.ID]=u.GrantID}
   return nil
  }
- capture:=func(ct *ConnTracker)error{
+ capture:=func(ct *ConnTracker,final bool)error{
   if ct==nil{return nil}
   totals,_,_:=ct.GetUserTraffic()
   grantMu.Lock()
   copied:=make(map[int64]string,len(grants));for id,g:=range grants{copied[id]=g}
   grantMu.Unlock()
+  if final{return reporter.CaptureFinal(totals,copied)}
   return reporter.Capture(totals,copied)
  }
- done:=make(chan error,1)
+ // Sample independently of network latency, with a bounded durable queue.
+ // Failure of either worker stops authorization and retains staged reports.
+ done:=make(chan error,2)
+ wake:=make(chan struct{},1)
  go func(){
   ticker:=time.NewTicker(sample);defer ticker.Stop()
   for{
    select{
    case <-runCtx.Done():done<-nil;return
    case <-ticker.C:
-    if e:=capture(s.connTrackerSafe());e!=nil{done<-e;cancel();return}
+    if e:=capture(s.connTrackerSafe(),false);e!=nil{done<-e;cancel();return}
+    select{case wake<-struct{}{}:default:}
+   }
+  }
+ }()
+ go func(){
+  for{
+   select{
+   case <-runCtx.Done():done<-nil;return
+   case <-wake:
     if e:=reporter.Drain(runCtx);e!=nil{
      if runCtx.Err()!=nil{done<-nil}else{done<-e;cancel()}
      return
@@ -58,10 +71,10 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  }()
  finish:=func(){
   cancel()
-  collectErr:=<-done
+  collectErr:=errors.Join(<-done,<-done)
   ct:=s.connTrackerSafe()
   s.Stop() // revoke/close and best-effort drain before final capture
-  finalErr:=capture(ct)
+  finalErr:=capture(ct,true)
   if finalErr==nil{flushCtx,stop:=context.WithTimeout(context.Background(),5*time.Second);finalErr=reporter.Drain(flushCtx);stop()}
   retErr=errors.Join(retErr,collectErr,finalErr)
  }
