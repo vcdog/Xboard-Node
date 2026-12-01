@@ -16,7 +16,7 @@ import (
 	"github.com/cedar2025/xboard-node/internal/model"
 	snellcfg "github.com/cedar2025/xboard-node/internal/snell"
 	"github.com/sagernet/sing-snell/snellv6"
-	M "github.com/sagernet/sing/common/metadata"
+	singM "github.com/sagernet/sing/common/metadata"
 )
 
 func TestSnellPreviewNodeTraffic(t *testing.T) {
@@ -52,7 +52,7 @@ func TestSnellPreviewNodeTraffic(t *testing.T) {
 		if e != nil { t.Fatal(e) }
 		t.Cleanup(func(){ _ = raw.Close() })
 		_ = raw.SetDeadline(time.Now().Add(5*time.Second))
-		conn,e := client.DialConn(raw,M.ParseSocksaddr(target.Addr().String()))
+		conn,e := client.DialConn(raw,singM.ParseSocksaddr(target.Addr().String()))
 		if e != nil { t.Fatal(e) }
 		return conn
 	}

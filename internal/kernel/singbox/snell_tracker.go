@@ -8,7 +8,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing/common/buf"
-	M "github.com/sagernet/sing/common/metadata"
+	singM "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"golang.org/x/time/rate"
 )
@@ -20,8 +20,8 @@ func (c *snellDeniedConn) Read([]byte) (int,error) { return 0,net.ErrClosed }
 func (c *snellDeniedConn) Write([]byte) (int,error) { return 0,net.ErrClosed }
 
 type snellDeniedPacket struct { N.PacketConn }
-func (c *snellDeniedPacket) ReadPacket(*buf.Buffer) (M.Socksaddr,error) { return M.Socksaddr{},net.ErrClosed }
-func (c *snellDeniedPacket) WritePacket(b *buf.Buffer, _ M.Socksaddr) error { b.Release(); return net.ErrClosed }
+func (c *snellDeniedPacket) ReadPacket(*buf.Buffer) (singM.Socksaddr,error) { return singM.Socksaddr{},net.ErrClosed }
+func (c *snellDeniedPacket) WritePacket(b *buf.Buffer, _ singM.Socksaddr) error { b.Release(); return net.ErrClosed }
 
 func denySnellConn(c net.Conn) net.Conn {
 	_ = c.Close()
