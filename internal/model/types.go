@@ -55,6 +55,7 @@ type SnellPreviewSpec struct {
 	ServerPSK string
 	DerivationKey string `json:"-"`
 	Mode string
+	EnableUDP bool `json:"-"` // explicit local M4 test gate
 }
 
 type OutboundConfig struct {

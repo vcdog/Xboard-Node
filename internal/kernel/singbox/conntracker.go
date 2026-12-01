@@ -128,6 +128,7 @@ type ConnTracker struct {
 	connMap map[string]net.Conn // connID → conn (only for force-close support)
 
 	idCounter atomic.Int64
+	snellUDPEnabled atomic.Bool // local-only M4 preview gate
 
 	// speedLimitFunc resolves a user UUID to a *rate.Limiter.
 	speedLimitFunc atomic.Pointer[func(uuid string) *rate.Limiter]
@@ -271,7 +272,9 @@ func (t *ConnTracker) RoutedPacketConnection(
 	_ adapter.Rule, _ adapter.Outbound,
 ) N.PacketConn {
 	if metadata.InboundType == "snell" {
-		// TCP-only integration gate until packet accounting is verified.
+		if t.snellUDPEnabled.Load() {
+			return t.routedSnellUDP(ctx,conn,metadata)
+		}
 		_ = conn.Close()
 		return &snellDeniedPacket{PacketConn:conn}
 	}

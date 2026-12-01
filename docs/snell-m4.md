@@ -1,0 +1,7 @@
+# M4 local accounting candidate
+
+Separate feature/snell-m4-dev2 from green Node 02090f1 and pin core 9f5001df3df1492de86d98319a69cc171ac4832f. No panel dispatch, no production listener, no installer/release.
+
+EnableUDP defaults false and is JSON-excluded in the local SnellPreviewSpec. When explicitly enabled, Snell packet routing wraps the existing counters with a separate non-unwrappable packet wrapper. Read counts upload; write counts download. Keep UDP datagrams intact while obtaining limiter tokens; share the per-user IP admission check and preserve headroom. On context cancellation/transport revoke, close and remove the IP reference exactly once. Other protocols are unchanged. The local end-to-end fixture checks asymmetric UDP payload sizes, first cached packet, per-user attribution, remove-user revocation, and other user continuity for v5/v6-default/v6-unshaped. This is a candidate until CI confirms results. No public UDP advertisement.
+
+EligibleEntitlements is a synthetic policy snapshot filter: already billed byte counts, expiration <= now, banned, exhausted or zero quota; overflow-safe comparison, duplicate/negative input rejected. It preserves speed/device fields. It is not a real panel RPC, does not yet run automatically or enforce distributed quota/expiry during a stale snapshot. Do not change the existing service polling/reporting behavior until the native panel contract and lease/synchronization path are implemented.

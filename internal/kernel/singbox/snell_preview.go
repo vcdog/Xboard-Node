@@ -55,6 +55,7 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 	instance,err := box.New(box.Options{Context:ctx,Options:opts})
 	if err != nil { cancel(); return fmt.Errorf("create snell preview: %w",err) }
 	ct := NewConnTracker(0)
+	ct.snellUDPEnabled.Store(n.SnellPreview.EnableUDP)
 	ct.SetUserMap(buildUserMap(users))
 	if s.speedLimitFunc != nil { ct.SetSpeedLimitFunc(s.speedLimitFunc) }
 	if s.deviceLimitFunc != nil { ct.SetDeviceLimitFunc(s.deviceLimitFunc) }
