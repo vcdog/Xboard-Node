@@ -3,7 +3,6 @@ package singbox
 import (
 	"context"
 	"errors"
-	"net"
 	"sync/atomic"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -65,7 +64,7 @@ func (c *snellCountedPacket) WritePacket(b *buf.Buffer,dest singM.Socksaddr) err
 	b=N.NewReadWaitOptions(nil,c.PacketConn).Copy(b)
 	if b.Len()!=n{b.Release();return errors.New("snell: packet copy truncated")}
 	if err:=c.ctx.Err();err!=nil{b.Release();return err}
-	if err:=c.PacketConn.WritePacket(b,dest);err!=nil{return err}
+	if err:=c.PacketConn.WritePacket(b,dest);err!=nil{b.Release();return err}
 	c.us.download.Add(int64(n))
 	return nil
 }
