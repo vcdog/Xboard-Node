@@ -42,6 +42,7 @@ type AccountingReporter struct{
 func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporter,error){
  if client==nil||!filepath.IsAbs(dir){return nil,errors.New("snell: invalid accounting directory")}
  if _,err:=OpenOutbox(dir);err!=nil{return nil,err}
+ if _,err:=os.Lstat(filepath.Join(dir,"pending.json"));!os.IsNotExist(err){return nil,errors.New("snell: legacy pending outbox requires reconciliation")}
  fd,e:=unix.Open(filepath.Join(dir,".accounting.lock"),unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW,0600)
  if e!=nil{return nil,e}
  lock:=os.NewFile(uintptr(fd),"accounting.lock")

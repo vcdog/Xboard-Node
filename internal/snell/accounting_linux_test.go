@@ -9,6 +9,7 @@ import (
  "encoding/json"
  "net/http"
  "os"
+ "os/exec"
  "reflect"
  "strings"
  "sync"
@@ -69,4 +70,23 @@ func TestM53BillingDigest(t *testing.T){
  reference:=sha256.Sum256([]byte(`[{"user_id":1,"upload":3,"download":9,"grant_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"user_id":2,"upload":7,"download":19,"grant_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}]`))
  expected:=hex.EncodeToString(reference[:])
  if got!=expected{t.Fatalf("cross-language digest mismatch: %s",got)}
+}
+
+func TestM53CheckpointAbruptProcessExit(t *testing.T){
+ if dir:=os.Getenv("XB_M53_TEST_CRASH_DIR");dir!=""{
+  client,e:=NewControlClient("https://example.invalid",strings.Repeat("a",64),1,11);if e!=nil{t.Fatal(e)}
+  a,e:=OpenAccountingReporter(client.BillingPreview(),dir);if e!=nil{t.Fatal(e)}
+  if e=a.Begin(context.Background());e!=nil{t.Fatal(e)}
+  if e=a.Capture(map[int][2]int64{1:{7,19}},map[int64]string{1:strings.Repeat("b",64)});e!=nil{t.Fatal(e)}
+  os.Exit(91) // skip all cleanup, including explicit flock close
+ }
+ dir:=t.TempDir();if e:=os.Chmod(dir,0700);e!=nil{t.Fatal(e)}
+ cmd:=exec.Command(os.Args[0],"-test.run=^TestM53CheckpointAbruptProcessExit$")
+ cmd.Env=append(os.Environ(),"XB_M53_TEST_CRASH_DIR="+dir)
+ out,e:=cmd.CombinedOutput()
+ exit,ok:=e.(*exec.ExitError);if !ok||exit.ExitCode()!=91{t.Fatalf("child failed: %v %s",e,out)}
+ client,e:=NewControlClient("https://example.invalid",strings.Repeat("a",64),1,11);if e!=nil{t.Fatal(e)}
+ a,e:=OpenAccountingReporter(client.BillingPreview(),dir);if e!=nil{t.Fatal(e)}
+ defer a.Close()
+ if len(a.state.Pending)!=1||a.state.Totals[1]!=[2]int64{7,19}||a.state.Pending[0].Rows[0]!=(TrafficRow{1,7,19}){t.Fatal("abrupt exit lost committed checkpoint")}
 }
