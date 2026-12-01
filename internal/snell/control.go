@@ -4,6 +4,8 @@ import (
  "bytes"
  "context"
  "crypto/rand"
+ "crypto/tls"
+ "crypto/x509"
  "encoding/hex"
  "encoding/json"
  "errors"
@@ -44,12 +46,20 @@ type Snapshot struct {
 }
 
 func NewControlClient(origin,token string,scopeID,nodeID int64)(*ControlClient,error){
+ return NewControlClientWithRoots(origin,token,scopeID,nodeID,nil)
+}
+
+// Optional explicit trust roots for private staging PKI. Hostname and
+// certificate verification remain mandatory, even with custom roots.
+func NewControlClientWithRoots(origin,token string,scopeID,nodeID int64,roots *x509.CertPool)(*ControlClient,error){
  u,e:=url.Parse(origin)
  if e!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.RawQuery!=""||u.Fragment!=""||(u.Path!=""&&u.Path!="/")||u.RawPath!=""||!controlTokenPattern.MatchString(token)||scopeID<=0||nodeID<=0{
   return nil,errors.New("snell: invalid HTTPS control configuration")
  }
  transport:=http.DefaultTransport.(*http.Transport).Clone()
  transport.Proxy=nil
+ transport.TLSClientConfig=&tls.Config{MinVersion:tls.VersionTLS12}
+ if roots!=nil{transport.TLSClientConfig.RootCAs=roots.Clone()}
  return &ControlClient{origin:"https://"+u.Host,token:token,scopeID:scopeID,nodeID:nodeID,http:&http.Client{
   Transport:transport,Timeout:5*time.Second,
   CheckRedirect:func(*http.Request,[]*http.Request)error{return errors.New("snell: control redirects forbidden")},
