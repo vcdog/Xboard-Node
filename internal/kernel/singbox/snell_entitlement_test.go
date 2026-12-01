@@ -15,6 +15,7 @@ import (
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
 	"github.com/cedar2025/xboard-node/internal/model"
+	reporttracker "github.com/cedar2025/xboard-node/internal/tracker"
 	snellcfg "github.com/cedar2025/xboard-node/internal/snell"
 	"github.com/sagernet/sing-snell/snellv6"
 	singM "github.com/sagernet/sing/common/metadata"
@@ -78,6 +79,14 @@ func TestSnellPreviewEntitlementRevocation(t *testing.T){
 	}
 	conns:=make([]net.Conn,4)
 	for i:=range conns{conns[i]=open(i);echo(conns[i])}
+	reporter:=reporttracker.New()
+	initial,alive,active,e:=s.GetUserTraffic(context.Background())
+	if e!=nil{t.Fatal(e)}
+	reporter.Process(initial,alive,active)
+	first:=reporter.FlushTraffic()
+	for i:=1;i<=4;i++{if first[i]!=[2]int64{4,4}{t.Fatal("initial report mismatch")}}
+	// Simulate a definite pre-commit report failure (not ambiguous HTTP ACK).
+	reporter.RestoreTraffic(first)
 	rows[0].ExpiresAt=now.Add(-time.Second)
 	rows[1].UploadBytes=600;rows[1].DownloadBytes=400
 	rows[2].Banned=true
@@ -90,7 +99,13 @@ func TestSnellPreviewEntitlementRevocation(t *testing.T){
 	if err=s.ApplySnellPreviewEntitlements(now,rows);err!=nil{t.Fatal(err)}
 	echo(open(0));reject(dial(1));reject(dial(2))
 	echo(conns[3])
-	traffic,_,_,err:=s.GetUserTraffic(context.Background())
+	traffic,alive,active,err:=s.GetUserTraffic(context.Background())
 	if err!=nil{t.Fatal(err)}
 	if traffic[1]!=[2]int64{8,8}||traffic[2]!=[2]int64{4,4}||traffic[3]!=[2]int64{4,4}||traffic[4]!=[2]int64{12,12}{t.Fatalf("incorrect post-revoke totals: %v",traffic)}
+	reporter.Process(traffic,alive,active)
+	pending:=reporter.FlushTraffic()
+	for i:=1;i<=4;i++{if pending[i]!=traffic[i]{t.Fatalf("retry plus new delta mismatch: %v",pending)}}
+	reporter.Process(traffic,alive,active)
+	if len(reporter.FlushTraffic())!=0{t.Fatal("same cumulative sample billed twice")}
+
 }

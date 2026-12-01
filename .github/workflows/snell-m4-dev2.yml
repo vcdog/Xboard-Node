@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: vcdog/sing-box
-          ref: 0fbe3857baf7f2c7187e36abc1eb008310dabf65
+          ref: 7c011db9784758099c8ad24f2d728a2b11fc7088
           path: snell-core-checkout
           persist-credentials: false
       - uses: actions/setup-go@v5
