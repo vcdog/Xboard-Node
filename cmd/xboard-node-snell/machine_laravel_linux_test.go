@@ -57,7 +57,8 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  statuses:=map[string]map[int]int{}
  proxy.ModifyResponse=func(resp *http.Response)error{
   path:="";if resp.Request!=nil&&resp.Request.URL!=nil{path=resp.Request.URL.Path}
-  mu.Lock();if statuses[path]==nil{statuses[path]=map[int]int{}};statuses[path][resp.StatusCode]++
+  mu.Lock();defer mu.Unlock()
+  if statuses[path]==nil{statuses[path]=map[int]int{}};statuses[path][resp.StatusCode]++
   if path=="/api/v2/server/snell/native/snapshot"&&resp.StatusCode==http.StatusOK&&resp.Request!=nil{
    if nodeID,ok:=resp.Request.Context().Value(machineSnapshotNodeContextKey{}).(int64);ok{
     body,e:=io.ReadAll(io.LimitReader(resp.Body,1048577));if e!=nil||len(body)>1048576{return fmt.Errorf("invalid snapshot response body")};resp.Body.Close()
@@ -70,7 +71,6 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
   if path=="/api/v2/server/snell/native/settle"&&resp.StatusCode==http.StatusOK&&resp.Request!=nil{
    if nodeID,ok:=resp.Request.Context().Value(machineReportNodeContextKey{}).(int64);ok{settledReports[nodeID]++}
   }
-  mu.Unlock()
   return nil
  }
  server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
