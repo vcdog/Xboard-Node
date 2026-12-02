@@ -55,6 +55,11 @@ func (c *snellCountedPacket) ReadPacket(b *buf.Buffer) (singM.Socksaddr,error) {
 	if n<0{return singM.Socksaddr{},errors.New("snell: invalid packet length")}
 	// Count payload once it has passed the rate gate and can enter routing.
 	if err=waitSnellPacket(c.ctx,c.limiter,n);err!=nil{return dest,err}
+	if q:=c.us.snellQuota.Load();q!=nil&&n>0{
+		p,e:=q.Reserve(int64(n),true)
+		if e!=nil{return dest,e} // caller must discard packet on error
+		if e=p.Finish(int64(n));e!=nil{return dest,e}
+	}
 	c.us.upload.Add(int64(n))
 	return dest,nil
 }
@@ -68,7 +73,19 @@ func (c *snellCountedPacket) WritePacket(b *buf.Buffer,dest singM.Socksaddr) err
 	b=N.NewReadWaitOptions(nil,c.PacketConn).Copy(b)
 	if b.Len()!=n{b.Release();return errors.New("snell: packet copy truncated")}
 	if err:=c.ctx.Err();err!=nil{b.Release();return err}
-	if err:=c.PacketConn.WritePacket(b,dest);err!=nil{b.Release();return err}
+	if q:=c.us.snellQuota.Load();q!=nil&&n>0{
+		p,e:=q.Reserve(int64(n),true)
+		if e!=nil{b.Release();return e}
+		if err:=c.ctx.Err();err!=nil{b.Release();_ = p.Finish(0);return err}
+		if e=c.PacketConn.WritePacket(b,dest);e!=nil{
+			b.Release()
+			// PacketConn has no partial-byte result. Keep the allowance
+			// unavailable and block automatic drain proof on ambiguity.
+			p.MarkUncertain()
+			return e
+		}
+		if e=p.Finish(int64(n));e!=nil{return e}
+	}else if err:=c.PacketConn.WritePacket(b,dest);err!=nil{b.Release();return err}
 	c.us.download.Add(int64(n))
 	return nil
 }

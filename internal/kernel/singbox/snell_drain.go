@@ -29,6 +29,7 @@ func(t *ConnTracker)snellSlotQuiescent(slot int)bool{
  t.usersMu.RLock();defer t.usersMu.RUnlock()
  u:=t.users[slot]
  if u==nil||!u.snellIO.quiescent(){return false}
+ if q:=u.snellQuota.Load();q!=nil&&!q.ProvenUsage(u.upload.Load()+u.download.Load()){return false}
  for _,id:=range t.uuidMap{if id==slot{return false}}
  return true
 }

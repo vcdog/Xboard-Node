@@ -56,6 +56,7 @@ type SnellPreviewSpec struct {
 	DerivationKey string `json:"-"`
 	Mode string
 	EnableUDP bool `json:"-"` // explicit local M4 test gate
+	QuotaReservation bool `json:"-"` // local M5.3 isolated preview only
 }
 
 type OutboundConfig struct {
@@ -96,6 +97,7 @@ type UserSpec struct {
 	// Internal Snell billing identity; never a public credential or panel user ID.
 	SnellAuthName string
 	SnellAccountingSlot int
+	SnellQuotaRawLimit int64 `json:"-"`
 }
 
 func (n *NodeSpec) GetProxyProtocol() bool {

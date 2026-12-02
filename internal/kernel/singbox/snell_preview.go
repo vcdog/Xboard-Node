@@ -37,6 +37,9 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 	aliases:=map[string]string{}
 	slots:=map[int]bool{}
 	for _,u:=range users{
+		if n.SnellPreview.QuotaReservation{
+			if u.SnellQuotaRawLimit<=0||u.SnellAccountingSlot<=0{return snellcfg.PSKInbound{},errors.New("snell: quota mode requires a bounded accounting slot")}
+		}else if u.SnellQuotaRawLimit!=0{return snellcfg.PSKInbound{},errors.New("snell: unexpected quota limit")}
 		if u.SnellAuthName==""&&u.SnellAccountingSlot==0{continue}
 		if u.SnellAccountingSlot<=0||u.SnellAuthName!="billing-slot-"+strconv.Itoa(u.SnellAccountingSlot)||slots[u.SnellAccountingSlot]{
 			return snellcfg.PSKInbound{},errors.New("snell: invalid billing counter slot")
@@ -71,6 +74,8 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 	if err != nil { cancel(); return fmt.Errorf("create snell preview: %w",err) }
 	ct := NewConnTracker(0)
 	ct.snellUDPEnabled.Store(n.SnellPreview.EnableUDP)
+	ct.snellQuotaRequired.Store(n.SnellPreview.QuotaReservation)
+	if err=ct.installSnellQuotaUsers(users);err!=nil{_ = instance.Close();cancel();return err}
 	ct.SetUserMap(buildSnellUserMap(users))
 	if s.speedLimitFunc != nil { ct.SetSpeedLimitFunc(s.speedLimitFunc) }
 	if s.deviceLimitFunc != nil { ct.SetDeviceLimitFunc(s.deviceLimitFunc) }
@@ -130,6 +135,7 @@ func (s *SingBox) updateSnellPreviewLocked(users []model.UserSpec) error {
 	}
 	// New users must have accounting entries before authentication is
 	// published. Retain old counters while removed transports drain.
+	if err:=s.connTracker.installSnellQuotaUsers(users);err!=nil{return err}
 	s.connTracker.SetUserMap(union)
 	if err := updater.UpdateUsers(next); err != nil {
 		s.connTracker.SetUserMap(oldMap)

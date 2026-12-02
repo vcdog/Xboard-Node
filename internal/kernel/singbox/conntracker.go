@@ -1,6 +1,7 @@
 package singbox
 
 import (
+	snellcfg "github.com/cedar2025/xboard-node/internal/snell"
 	"context"
 	"io"
 	"net"
@@ -35,6 +36,7 @@ type userStats struct {
 	download atomic.Int64
 	// Only used by Snell payload wrappers; ordinary protocols unchanged.
 	snellIO snellIOGate
+	snellQuota atomic.Pointer[snellcfg.QuotaBudget]
 
 	mu        sync.RWMutex   // RWMutex for concurrent reads
 	ips       map[string]int // sourceIP → refcount (number of active conns from that IP)
@@ -131,6 +133,7 @@ type ConnTracker struct {
 
 	idCounter atomic.Int64
 	snellUDPEnabled atomic.Bool // local-only M4 preview gate
+	snellQuotaRequired atomic.Bool // immutable during this tracker lifetime
 
 	// speedLimitFunc resolves a user UUID to a *rate.Limiter.
 	speedLimitFunc atomic.Pointer[func(uuid string) *rate.Limiter]

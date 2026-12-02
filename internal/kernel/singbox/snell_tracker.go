@@ -40,6 +40,7 @@ func (c *snellCountedConn) Read(b []byte) (int,error) {
 	if err := c.inner.ctx.Err(); err != nil { return 0,err }
 	if !c.inner.us.snellIO.enter(){return 0,net.ErrClosed}
 	defer c.inner.us.snellIO.leave()
+	if q:=c.inner.us.snellQuota.Load();q!=nil{return c.readWithQuota(b,q)}
 	n,err := c.inner.Read(b)
 	if canceled := c.inner.ctx.Err(); canceled != nil { return 0,canceled }
 	return n,err
@@ -49,7 +50,7 @@ func (c *snellCountedConn) Write(b []byte) (int,error) {
 	for len(b) > 0 {
 		if err := c.inner.ctx.Err(); err != nil { return total,err }
 		if !c.inner.us.snellIO.enter(){return total,net.ErrClosed}
-		n,err := c.inner.Write(b)
+		n,err := c.writeWithQuota(b)
 		c.inner.us.snellIO.leave()
 		total += n
 		if err != nil { return total,err }
@@ -90,6 +91,7 @@ func (t *ConnTracker) routedSnellTCP(ctx context.Context, conn net.Conn, m adapt
 // device reservation. Multiple devices behind one NAT count as one IP.
 func (t *ConnTracker) admitSnellIP(us *userStats, uid int, ip string, limit int) bool {
 	if us.snellIO.isSealed(){return false}
+	if q:=us.snellQuota.Load();q!=nil{if q.Remaining()==0{return false}}else if t.snellQuotaRequired.Load(){return false}
 	t.globalMu.RLock()
 	defer t.globalMu.RUnlock()
 	us.mu.Lock()

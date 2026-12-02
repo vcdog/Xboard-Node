@@ -8,7 +8,7 @@ import (
 // QuotaBudget is a cumulative raw-byte ceiling shared by both directions
 // and all concurrent operations for one immutable grant. A permit reserves
 // bytes before work; Finish returns only bytes proven unused by that work.
-// This is a local accounting primitive, not a wired protocol byte gate.
+// Both stream and packet payload wrappers share this object.
 type QuotaBudget struct{
  mu sync.Mutex
  limit,used,held int64
@@ -56,4 +56,16 @@ func(b *QuotaBudget) Remaining()int64{
  b.mu.Lock();defer b.mu.Unlock()
  if b.poisoned{return 0}
  return b.limit-b.used-b.held
+}
+
+// An attempted packet write without an exact byte result cannot safely
+// return its permit or establish a final accounting proof.
+func(p *QuotaPermit) MarkUncertain(){
+ b:=p.budget;b.mu.Lock();defer b.mu.Unlock()
+ if !p.finished{p.finished=true;b.held-=p.size;b.used+=p.size}
+ b.poisoned=true
+}
+func(b *QuotaBudget) ProvenUsage(raw int64)bool{
+ b.mu.Lock();defer b.mu.Unlock()
+ return !b.poisoned&&b.held==0&&raw>=0&&raw==b.used
 }
