@@ -139,7 +139,7 @@ func stopMachineChildren(children map[int64]*machineChild,ids []int64,out io.Wri
   timer.Stop()
   if child.err!=nil{
    detail:=child.diagnostic.String()
-   if detail!=""{fmt.Fprintf(out,"machine node %d diagnostic: %s\\n",id,detail)}
+   if detail!=""{fmt.Fprintf(out,"machine node %d diagnostic: %s\n",id,detail)}
    result=errors.Join(result,fmt.Errorf("node %d settlement or process failed",id))
   }
   delete(children,id)
