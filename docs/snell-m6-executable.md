@@ -26,3 +26,15 @@ CI candidate. Do not deploy to production.
 
 ## M6.5 Machine supervisor (candidate)
 Use the same private configuration with native_machine_id (required) instead of node_id, and a separate 0700 machine state root. Commands machine-check and machine-run. A separate extension scope token and native Machine identity are required; the ordinary Machine token is never accepted. Poll authenticated inventory, start one isolated child per authorized node, revoke removed nodes with parallel SIGTERM, retain each node-N/traffic-state.json, and stop on unexpected child exit. A fsynced recovery marker blocks automatic restart after abnormal supervisor exits. No auto-clearing: inspect the complete pending receipts, accounting state and any surviving children offline before an operator clears it. Invalid/failed inventory stops children; child snapshots independently enforce leases. Never run two supervisors for the same scope or use a node's standalone state concurrently. Preview only; no public bind. The 16-node inventory limit is not a verified throughput capacity; shared panel rate limits and large-machine load still need acceptance. CI adds strict identity validation and actual two-node wire/settlement tests against a TLS fixture; real Laravel supervisor process acceptance remains a separate gate.
+
+## M6.6 isolated installation candidate
+Only use an independently verified local candidate bundle from the exact Node commit; no curl-to-shell and no ordinary installer. Root installs the dedicated non-login service account, separate binary, xbctl-snell, and xboard-node-snell.service. Choose node or machine at installation. The service stays disabled and stopped; create config.json and token as xboard-node-snell mode 0600, with state_dir matching /var/lib/xboard-node-snell (0700). The service uses systemd hardening, no capabilities, no automatic restart, and a bounded graceful stop. Verify all bundle files against the trusted SHA256 manifest before invoking the installer. Example:
+```bash
+sha256sum -c SHA256SUMS.txt
+sudo bash install.sh install ./xboard-node-snell VERIFIED_BINARY_SHA256 machine
+# create the private config and token manually; do not place token on CLI
+sudo xbctl-snell check
+# ONLY on an isolated authorized UAT fixture, not production:
+# sudo xbctl-snell start
+```
+Upgrade and rollback require a clean inactive unit, no machine recovery marker, and a locally valid config. Upgrade changes only the binary and keeps one previous binary. Rollback is binary-only, not a downgrade of DB/accounting schemas; verify cross-version compatibility first. Uninstall preserves the account, configuration and all accounting state; fresh install refuses to overwrite retained paths, so reinstallation requires an explicit reviewed recovery procedure. No automatic recovery, release, remote update, public listener, live systemd traffic acceptance or production deployment. CI tests actual install/upgrade/rollback/uninstall on a disposable runner and produces a Linux amd64 candidate artifact only on success.

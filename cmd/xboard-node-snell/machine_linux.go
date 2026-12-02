@@ -11,6 +11,7 @@ import (
  "os"
  "os/exec"
  "path/filepath"
+ "runtime"
  "strconv"
  "syscall"
  "time"
@@ -115,6 +116,9 @@ func machineIDs(children map[int64]*machineChild)[]int64{
 }
 
 func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out io.Writer)(retErr error){
+ // Linux Pdeathsig is tied to the creating OS thread. Keep the
+ // supervisor goroutine on that thread until all children are reaped.
+ runtime.LockOSThread();defer runtime.UnlockOSThread()
  lock,e:=claimMachine(c.StateDir);if e!=nil{return e};defer lock.Close()
  children:=map[int64]*machineChild{}
  // At most 16 live children plus one bounded reconciliation of old

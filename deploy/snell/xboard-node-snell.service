@@ -1,0 +1,34 @@
+[Unit]
+Description=Xboard-Node Snell Edition (isolated M6 preview)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=xboard-node-snell
+Group=xboard-node-snell
+UMask=0077
+EnvironmentFile=/etc/xboard-node-snell/service.env
+ExecStartPre=/usr/local/bin/xboard-node-snell ${XSE_CHECK} --config /etc/xboard-node-snell/config.json
+ExecStart=/usr/local/bin/xboard-node-snell ${XSE_RUN} --config /etc/xboard-node-snell/config.json
+WorkingDirectory=/var/lib/xboard-node-snell
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=45s
+Restart=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/xboard-node-snell
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -41,3 +41,14 @@ go test -mod=mod -tags=xboard_snell_preview -count=1 ./internal/snell ./internal
 go build -mod=mod -tags=xboard_snell_preview -trimpath -ldflags "-X main.buildRevision=$(git -C "$root" rev-parse HEAD)" -o "$tmp/xboard-node-snell" ./cmd/xboard-node-snell
 "$tmp/xboard-node-snell" version
 XSE_M6_TEST_BINARY="$tmp/xboard-node-snell" go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=90s -v ./cmd/xboard-node-snell
+
+if [[ -n "${XSE_M6_PACKAGE_DIR:-}" ]]; then
+  test "${GITHUB_ACTIONS:-}" = true
+  mkdir -m 700 "$XSE_M6_PACKAGE_DIR"
+  install -m 0755 "$tmp/xboard-node-snell" "$XSE_M6_PACKAGE_DIR/xboard-node-snell"
+  install -m 0755 deploy/snell/install.sh deploy/snell/xbctl-snell "$XSE_M6_PACKAGE_DIR/"
+  install -m 0644 deploy/snell/xboard-node-snell.service docs/snell-m6-executable.md "$XSE_M6_PACKAGE_DIR/"
+  (cd "$XSE_M6_PACKAGE_DIR" && sha256sum xboard-node-snell install.sh xbctl-snell xboard-node-snell.service snell-m6-executable.md > SHA256SUMS.txt)
+  bash -n deploy/snell/install.sh deploy/snell/xbctl-snell deploy/snell/test-install.sh
+  sudo env GITHUB_ACTIONS=true XSE_INSTALL_CI=1 bash deploy/snell/test-install.sh "$tmp/xboard-node-snell"
+fi
