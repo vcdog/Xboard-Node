@@ -32,6 +32,7 @@ import (
 // independent Snell wire and settlement, API rate budget, disable/re-enable,
 // and graceful supervisor shutdown. Only the disposable CI fixture is used.
 type machineReportNodeContextKey struct{}
+type machineSnapshotNodeContextKey struct{}
 
 func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  if os.Getenv("XSE_PRODUCT_HTTP_CI")!="1" { t.Skip("isolated product fixture only") }
@@ -51,11 +52,21 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  var mu sync.Mutex
  reports:=map[int64]int{}
  settledReports:=map[int64]int{}
+ snapshots:=map[int64]snell.Snapshot{}
  requests:=map[string]int{}
  statuses:=map[string]map[int]int{}
  proxy.ModifyResponse=func(resp *http.Response)error{
   path:="";if resp.Request!=nil&&resp.Request.URL!=nil{path=resp.Request.URL.Path}
   mu.Lock();if statuses[path]==nil{statuses[path]=map[int]int{}};statuses[path][resp.StatusCode]++
+  if path=="/api/v2/server/snell/native/snapshot"&&resp.StatusCode==http.StatusOK&&resp.Request!=nil{
+   if nodeID,ok:=resp.Request.Context().Value(machineSnapshotNodeContextKey{}).(int64);ok{
+    body,e:=io.ReadAll(io.LimitReader(resp.Body,1048577));if e!=nil||len(body)>1048576{return fmt.Errorf("invalid snapshot response body")};resp.Body.Close()
+    var snapshot snell.Snapshot
+    if json.Unmarshal(body,&snapshot)!=nil||snapshot.NodeID!=nodeID||snapshot.ScopeID!=int64(sid)||len(snapshot.Users)!=1{return fmt.Errorf("invalid child snapshot identity")}
+    snapshots[nodeID]=snapshot
+    resp.Body=io.NopCloser(bytes.NewReader(body))
+   }
+  }
   if path=="/api/v2/server/snell/native/settle"&&resp.StatusCode==http.StatusOK&&resp.Request!=nil{
    if nodeID,ok:=resp.Request.Context().Value(machineReportNodeContextKey{}).(int64);ok{settledReports[nodeID]++}
   }
@@ -65,6 +76,13 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   path:=r.URL.Path
   mu.Lock();requests[path]++;mu.Unlock()
+  if path=="/api/v2/server/snell/native/snapshot"{
+   b,e:=io.ReadAll(r.Body);if e!=nil||len(b)>65536{w.WriteHeader(413);return};r.Body.Close()
+   var request struct{NodeID int64 `json:"node_id"`}
+   if json.Unmarshal(b,&request)!=nil||request.NodeID<=0{w.WriteHeader(400);return}
+   r=r.WithContext(context.WithValue(r.Context(),machineSnapshotNodeContextKey{},request.NodeID))
+   r.Body=io.NopCloser(bytes.NewReader(b))
+  }
   if path=="/api/v2/server/snell/native/settle"{
    b,e:=io.ReadAll(io.LimitReader(r.Body,524289))
    if e!=nil||len(b)>524288{w.WriteHeader(413);return}
@@ -166,18 +184,21 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  }
  for _,id:=range ids{waitPort(ports[id],true)}
  psks:=make(map[int64]string,nodeCount)
+ mu.Lock()
  for _,id:=range ids{
-  nodeClient,e:=snell.NewControlClientWithRoots(server.URL,token,int64(sid),id,roots)
-  if e!=nil{t.Fatal("node-scoped client",e)}
-  snapshot,e:=nodeClient.IsolatedBillingPreview().Fetch(ctx)
-  if e!=nil||len(snapshot.Users)!=1||snapshot.Users[0].ID!=14{t.Fatal("actual node entitlement snapshot",id,e)}
-  psk,e:=snell.IndependentPSK(id,14,snapshot.Users[0].UUID,snapshot.DerivationKey);if e!=nil{t.Fatal(e)}
+  snapshot,ok:=snapshots[id]
+  if !ok||snapshot.NodeID!=id||len(snapshot.Users)!=1||snapshot.Users[0].ID!=14{mu.Unlock();t.Fatalf("Machine child did not receive its own authorized snapshot: %d",id)}
+  psk,e:=snell.IndependentPSK(id,14,snapshot.Users[0].UUID,snapshot.DerivationKey);if e!=nil{mu.Unlock();t.Fatal(e)}
   psks[id]=psk
  }
+ mu.Unlock()
  wire:=func(id int64){
   t.Helper()
   psk:=psks[id]
-  raw,e:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[id])),2*time.Second);if e!=nil{t.Fatal("Machine listener unavailable",id,e)}
+  raw,e:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[id])),2*time.Second);if e!=nil{
+   select{case supervisorErr:=<-done:stopped=true;t.Fatalf("Machine supervisor exited before node %d wire: %v; %s",id,supervisorErr,output.String());default:}
+   t.Fatalf("Machine listener unavailable for node %d port %d: %v",id,ports[id],e)
+  }
   defer raw.Close();_ = raw.SetDeadline(time.Now().Add(5*time.Second))
   client,e:=snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(psk),Mode:snellv6.ModeDefault});if e!=nil{t.Fatal(e)}
   stream,e:=client.DialConn(raw,M.ParseSocksaddr(target.Addr().String()));if e!=nil{t.Fatal("real Snell handshake",id,e)}
