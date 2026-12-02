@@ -61,7 +61,9 @@ func sameDeviceUsers(a,b []model.UserSpec)bool{
 // traffic sender on Redis/device I/O. Failure drops only the global cache,
 // matching native Xboard-Node's eventual-consistency/local fallback policy.
 func(s *SingBox) runSnellDeviceSync(ctx context.Context,c *snellcfg.ControlClient,bindings func()map[int]snellcfg.AccountingBinding,wake <-chan struct{}){
+ // Preview cadence; future production configuration inherits the native 30s interval.
  ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
+ var lastAttempt time.Time
  last:=map[int64]snellcfg.DeviceRow{} // only attempted nonempty reports
  clear:=func(ct *ConnTracker){
   s.mu.RLock();defer s.mu.RUnlock()
@@ -82,6 +84,10 @@ func(s *SingBox) runSnellDeviceSync(ctx context.Context,c *snellcfg.ControlClien
   _=cleanup(stopCtx,nil)
  }()
  syncOnce:=func(){
+  // Snapshot refreshes may be much faster than device reporting. Collapse
+  // wakes instead of multiplying SQL/Redis requests per user refresh.
+  if time.Since(lastAttempt)<5*time.Second{return}
+  lastAttempt=time.Now()
   s.mu.RLock()
   ct:=s.connTracker
   users:=append([]model.UserSpec(nil),s.users...)
