@@ -20,6 +20,8 @@ if [[ "${XSE_HTTP_CI:-0}" == "1" && -n "${XSE_HTTP_FIXTURE:-}" ]]; then
   selector='^TestSnellPreviewM53LaravelHTTPUAT$'
   if [[ "${XSE_QUOTA_HTTP_CI:-0}" == "1" ]]; then
     selector='^TestSnellPreviewM53LaravelQuotaUAT$'
+  elif [[ "${XSE_WATCH_HTTP_CI:-0}" == "1" ]]; then
+    selector='^TestSnellPreviewM53LaravelWatchUAT$'
   fi
   go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=120s -v -run "$selector" ./internal/kernel/singbox
   exit
