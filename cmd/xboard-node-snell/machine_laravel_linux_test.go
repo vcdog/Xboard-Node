@@ -1,0 +1,235 @@
+//go:build linux && xboard_snell_preview
+
+package main
+
+import (
+ "bytes"
+ "context"
+ "crypto/x509"
+ "encoding/json"
+ "encoding/pem"
+ "fmt"
+ "io"
+ "net"
+ "net/http"
+ "net/http/httputil"
+ "net/url"
+ "os"
+ "os/exec"
+ "path/filepath"
+ "strings"
+ "sync"
+ "syscall"
+ "testing"
+ "time"
+
+ snell "github.com/cedar2025/xboard-node/internal/snell"
+ "github.com/sagernet/sing-snell/snellv6"
+ M "github.com/sagernet/sing/common/metadata"
+)
+
+// Full product boundary: 16 real child processes, real Laravel admission,
+// independent Snell wire and settlement, API rate budget, disable/re-enable,
+// and graceful supervisor shutdown. Only the disposable CI fixture is used.
+func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
+ if os.Getenv("XSE_PRODUCT_HTTP_CI")!="1" { t.Skip("isolated product fixture only") }
+ fpath:=os.Getenv("XSE_HTTP_FIXTURE")
+ if os.Getenv("GITHUB_ACTIONS")!="true"||os.Getenv("XSE_HTTP_CI")!="1"||
+  os.Getenv("DB_HOST")!="127.0.0.1"||os.Getenv("DB_DATABASE")!="xse_http_ci"||
+  os.Getenv("DB_USERNAME")!="xse_ci"||os.Getenv("APP_ENV")!="testing"||
+  !filepath.IsAbs(fpath)||filepath.Dir(fpath)!=os.Getenv("RUNNER_TEMP") { t.Fatal("not isolated Laravel fixture") }
+ raw,e:=readPrivate(fpath,4096);if e!=nil{t.Fatal("invalid fixture")}
+ var fixture struct{AdminToken string `json:"admin_token"`}
+ if json.Unmarshal(raw,&fixture)!=nil||fixture.AdminToken==""{t.Fatal("missing fixture administrator")}
+ binary:=os.Getenv("XSE_M6_TEST_BINARY");if !filepath.IsAbs(binary){t.Fatal("built Node binary missing")}
+ origin,e:=url.Parse("http://127.0.0.1:18088");if e!=nil{t.Fatal(e)}
+ proxy:=httputil.NewSingleHostReverseProxy(origin)
+ backend:=http.DefaultTransport.(*http.Transport).Clone();backend.Proxy=nil
+ proxy.Transport=backend;defer backend.CloseIdleConnections()
+ var mu sync.Mutex
+ reports:=map[int64]int{}
+ requests:=map[string]int{}
+ statuses:=map[string]map[int]int{}
+ proxy.ModifyResponse=func(resp *http.Response)error{
+  path:="";if resp.Request!=nil&&resp.Request.URL!=nil{path=resp.Request.URL.Path}
+  mu.Lock();if statuses[path]==nil{statuses[path]=map[int]int{}};statuses[path][resp.StatusCode]++;mu.Unlock()
+  return nil
+ }
+ server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  path:=r.URL.Path
+  mu.Lock();requests[path]++;mu.Unlock()
+  if path=="/api/v2/server/snell/native/settle"{
+   b,e:=io.ReadAll(io.LimitReader(r.Body,524289))
+   if e!=nil||len(b)>524288{w.WriteHeader(413);return}
+   r.Body.Close()
+   var report struct{NodeID int64 `json:"node_id"`}
+   if json.Unmarshal(b,&report)!=nil||report.NodeID<=0{w.WriteHeader(400);return}
+   mu.Lock();reports[report.NodeID]++;mu.Unlock()
+   r.Body=io.NopCloser(bytes.NewReader(b))
+  }
+  proxy.ServeHTTP(w,r)
+ }))
+ defer server.Close()
+ roots:=x509.NewCertPool();roots.AddCert(server.Certificate())
+ httpClient:=server.Client();transport:=httpClient.Transport.(*http.Transport).Clone();transport.Proxy=nil
+ httpClient.Transport=transport;httpClient.Timeout=5*time.Second;defer transport.CloseIdleConnections()
+ ctx,cancel:=context.WithTimeout(context.Background(),240*time.Second);defer cancel()
+ call:=func(route,token string,body any,expected int)map[string]any{
+  t.Helper()
+  method:=http.MethodGet;var data []byte
+  if body!=nil{method=http.MethodPost;data,e=json.Marshal(body);if e!=nil{t.Fatal("encode request")}}
+  req,err:=http.NewRequestWithContext(ctx,method,server.URL+"/api/v2"+route,bytes.NewReader(data))
+  if err!=nil{t.Fatal("invalid fixture request")}
+  req.Header.Set("Accept","application/json");req.Header.Set("Content-Type","application/json")
+  if token!=""{req.Header.Set("Authorization","Bearer "+token)}
+  resp,err:=httpClient.Do(req);if err!=nil{t.Fatal("Laravel request",route,err)}
+  defer resp.Body.Close()
+  if resp.StatusCode!=expected{t.Fatalf("%s status %d expected %d",route,resp.StatusCode,expected)}
+  var out map[string]any
+  if err=json.NewDecoder(io.LimitReader(resp.Body,1048577)).Decode(&out);err!=nil{t.Fatal("invalid Laravel response",route)}
+  return out
+ }
+ admin:="/xse-ci-admin"
+ product:=admin+"/snell/product"
+ machineReply:=call("/server/machine/save",fixture.AdminToken,map[string]any{"name":"M6.9 16-node supervisor CI"},200)
+ machineData,ok:=machineReply["data"].(map[string]any);if !ok{t.Fatal("native Machine create response missing")}
+ machine,ok:=machineData["id"].(float64);if !ok||machine<1{t.Fatal("native Machine ID missing")}
+ scope:=call(product+"/scope/create",fixture.AdminToken,map[string]any{
+  "name":"M6.9 real Machine supervisor 16-node","kind":"machine","native_machine_id":int64(machine),
+ },200)
+ sid,ok:=scope["scope_id"].(float64);if !ok||sid<1{t.Fatal("managed Machine scope missing")}
+ token,ok:=scope["token"].(string);if !ok||len(token)!=64{t.Fatal("Machine scope credential missing")}
+ const nodeCount=16
+ ids:=make([]int64,0,nodeCount);ports:=make(map[int64]int,nodeCount)
+ for i:=0;i<nodeCount;i++{
+  l,err:=net.Listen("tcp4","127.0.0.1:0");if err!=nil{t.Fatal(err)}
+  port:=l.Addr().(*net.TCPAddr).Port;l.Close()
+  draft:=call(product+"/create",fixture.AdminToken,map[string]any{
+   "scope_id":sid,"name":fmt.Sprintf("M6.9 machine child %02d",i+1),"host":"127.0.0.1","port":port,
+   "version":6,"mode":"default","group_ids":[]int{16},"rate":"1.00",
+  },200)
+  id,ok:=draft["node_id"].(float64);if !ok||id<1||draft["state"]!="draft"{t.Fatal("Machine child draft missing",i)}
+  nodeID:=int64(id)
+  state:=call(product+"/state",fixture.AdminToken,map[string]any{
+   "scope_id":sid,"node_id":nodeID,"revision":1,"action":"enable",
+  },200)
+  if state["state"]!="enabled"||state["revision"]!=float64(2){t.Fatal("Machine child activation failed",nodeID)}
+  ids=append(ids,nodeID);ports[nodeID]=port
+ }
+ l,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)}
+ overflowPort:=l.Addr().(*net.TCPAddr).Port;l.Close()
+ call(product+"/create",fixture.AdminToken,map[string]any{
+  "scope_id":sid,"name":"M6.9 forbidden 17th child","host":"127.0.0.1","port":overflowPort,
+  "version":6,"mode":"default","group_ids":[]int{16},"rate":"1.00",
+ },409)
+ machineClient,e:=snell.NewMachineControlClientWithRoots(server.URL,token,int64(sid),roots);if e!=nil{t.Fatal("Machine control client",e)}
+ inventory,e:=machineClient.MachineInventory(ctx,int64(machine))
+ if e!=nil||len(inventory)!=nodeCount{t.Fatal("actual Laravel Machine inventory",len(inventory),e)}
+ for i,id:=range ids{if inventory[i]!=id{t.Fatal("inventory order/identity mismatch",inventory)}}
+ path,c:=localSettings(t)
+ c.PanelURL=server.URL;c.ScopeID=int64(sid);c.NodeID=0;c.NativeMachineID=int64(machine)
+ c.RefreshSeconds=15;c.SampleMilliseconds=5000
+ c.CAFile=filepath.Join(filepath.Dir(path),"machine-ca.pem")
+ privateFile(t,c.TokenFile,[]byte(token))
+ privateFile(t,c.CAFile,pem.EncodeToMemory(&pem.Block{Type:"CERTIFICATE",Bytes:server.Certificate().Raw}))
+ writeSettings(t,path,c)
+ if _,_,e=loadMode(path,true);e!=nil{t.Fatal("Machine profile config rejected",e)}
+ target,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer target.Close()
+ go func(){for{conn,e:=target.Accept();if e!=nil{return};go func(){defer conn.Close();_,_=io.Copy(conn,conn)}()}}()
+ cmd:=exec.CommandContext(ctx,binary,"machine-run","--config",path)
+ var output bytes.Buffer;cmd.Stdout=&output;cmd.Stderr=&output
+ if e=cmd.Start();e!=nil{t.Fatal(e)}
+ done:=make(chan error,1);go func(){done<-cmd.Wait()}()
+ stopped:=false
+ defer func(){if !stopped{_ = cmd.Process.Kill();<-done}}()
+ waitPort:=func(port int,wantOpen bool){
+  t.Helper();deadline:=time.Now().Add(20*time.Second)
+  for{
+   conn,err:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(port)),150*time.Millisecond)
+   open:=err==nil
+   if conn!=nil{conn.Close()}
+   if open==wantOpen{return}
+   if time.Now().After(deadline){t.Fatalf("listener state did not become %t for port %d",wantOpen,port)}
+   select{case <-ctx.Done():t.Fatal("Machine test deadline");case <-time.After(100*time.Millisecond):}
+  }
+ }
+ for _,id:=range ids{waitPort(ports[id],true)}
+ wire:=func(id int64){
+  t.Helper()
+  nodeClient,e:=snell.NewControlClientWithRoots(server.URL,token,int64(sid),id,roots)
+  if e!=nil{t.Fatal("node-scoped client",e)}
+  snapshot,e:=nodeClient.IsolatedBillingPreview().Fetch(ctx)
+  if e!=nil||len(snapshot.Users)!=1||snapshot.Users[0].ID!=14{t.Fatal("actual node entitlement snapshot",id,e)}
+  psk,e:=snell.IndependentPSK(id,14,snapshot.Users[0].UUID,snapshot.DerivationKey);if e!=nil{t.Fatal(e)}
+  raw,e:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[id])),2*time.Second);if e!=nil{t.Fatal("Machine listener unavailable",id,e)}
+  defer raw.Close();_ = raw.SetDeadline(time.Now().Add(5*time.Second))
+  client,e:=snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(psk),Mode:snellv6.ModeDefault});if e!=nil{t.Fatal(e)}
+  stream,e:=client.DialConn(raw,M.ParseSocksaddr(target.Addr().String()));if e!=nil{t.Fatal("real Snell handshake",id,e)}
+  defer stream.Close()
+  if _,e=stream.Write([]byte("ping"));e!=nil{t.Fatal(e)}
+  data:=make([]byte,4);if _,e=io.ReadFull(stream,data);e!=nil||string(data)!="ping"{t.Fatal("real Machine echo",id,e)}
+ }
+ // Eight 5-second accounting rounds create a sustained 16-node settlement
+ // workload (~192 reports/minute), above the previous 120/min route limit.
+ for round:=1;round<=8;round++{
+  for _,id:=range ids{wire(id)}
+  deadline:=time.Now().Add(9*time.Second)
+  for{
+   mu.Lock();complete:=true
+   for _,id:=range ids{if reports[id]<round{complete=false;break}}
+   mu.Unlock()
+   if complete{break}
+   if time.Now().After(deadline){t.Fatalf("settlement round %d incomplete",round)}
+   select{case <-ctx.Done():t.Fatal("settlement deadline");case <-time.After(100*time.Millisecond):}
+  }
+ }
+ summary,e:=machineClient.BillingMonth(ctx,ids,"")
+ if e!=nil||len(summary.Nodes)!=nodeCount{t.Fatal("native monthly Machine statistics",e)}
+ for i,n:=range summary.Nodes{
+  if n.NodeID!=ids[i]||n.Upload!=32||n.Download!=32{t.Fatalf("node %d accounting mismatch: %+v",ids[i],n)}
+ }
+ mu.Lock()
+ for route,codes:=range statuses{if codes[429]>0{mu.Unlock();t.Fatalf("API rate limit exceeded on %s: %+v",route,codes)}}
+ settleRequests:=requests["/api/v2/server/snell/native/settle"]
+ mu.Unlock()
+ if settleRequests<nodeCount*8{t.Fatalf("insufficient real settlement load: %d",settleRequests)}
+ // Stop and re-admit one child without changing the shared Machine scope.
+ first:=ids[0]
+ call(product+"/state",fixture.AdminToken,map[string]any{"scope_id":sid,"node_id":first,"revision":2,"action":"stop"},200)
+ waitPort(ports[first],false)
+ inventory,e=machineClient.MachineInventory(ctx,int64(machine))
+ if e!=nil||len(inventory)!=nodeCount-1{t.Fatal("node removal inventory",len(inventory),e)}
+ call(product+"/state",fixture.AdminToken,map[string]any{"scope_id":sid,"node_id":first,"revision":3,"action":"enable"},200)
+ waitPort(ports[first],true)
+ inventory,e=machineClient.MachineInventory(ctx,int64(machine))
+ if e!=nil||len(inventory)!=nodeCount{t.Fatal("node re-admission inventory",len(inventory),e)}
+ // Native Machine disable must revoke all child listeners; re-enable must
+ // restore the same authorized node set without losing per-node ledgers.
+ call("/server/machine/save",fixture.AdminToken,map[string]any{
+  "id":int64(machine),"name":"M6.9 16-node supervisor CI","is_active":false,
+ },200)
+ for _,id:=range ids{waitPort(ports[id],false)}
+ inventory,e=machineClient.MachineInventory(ctx,int64(machine))
+ if e!=nil||len(inventory)!=0{t.Fatal("disabled Machine retained admission",inventory,e)}
+ call("/server/machine/save",fixture.AdminToken,map[string]any{
+  "id":int64(machine),"name":"M6.9 16-node supervisor CI","is_active":true,
+ },200)
+ for _,id:=range ids{waitPort(ports[id],true)}
+ inventory,e=machineClient.MachineInventory(ctx,int64(machine))
+ if e!=nil||len(inventory)!=nodeCount{t.Fatal("reactivated Machine inventory",len(inventory),e)}
+ if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
+ select{
+ case e=<-done:stopped=true;if e!=nil{t.Fatal("Machine supervisor graceful stop",e,output.String())}
+ case <-ctx.Done():t.Fatal("Machine supervisor shutdown timeout")
+ }
+ if _,e=os.Stat(filepath.Join(c.StateDir,machineMarker));!os.IsNotExist(e){t.Fatal("Machine recovery marker retained after clean stop",e)}
+ for _,id:=range ids{
+  dir:=filepath.Join(c.StateDir,"node-"+fmt.Sprint(id))
+  if _,e=os.Stat(filepath.Join(dir,"traffic-state.json"));e!=nil{t.Fatal("per-node accounting state missing",id,e)}
+  if _,e=os.Stat(filepath.Join(dir,"runtime-status.json"));!os.IsNotExist(e){t.Fatal("stale runtime observation retained",id,e)}
+ }
+ mu.Lock()
+ for route,codes:=range statuses{if codes[429]>0{mu.Unlock();t.Fatalf("API rate limit exceeded on %s: %+v",route,codes)}}
+ mu.Unlock()
+ t.Logf("PASS real Laravel Machine scope, 16 child processes, 17th-node refusal, %d settlement requests, independent monthly counters, node remove/re-add, Machine disable/re-enable and graceful state-preserving shutdown",settleRequests)
+}
