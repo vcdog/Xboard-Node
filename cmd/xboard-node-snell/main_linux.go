@@ -26,7 +26,8 @@ func onlyCanceled(err error)bool{
   for _,e:=range multi.Unwrap(){if !onlyCanceled(e){return false}}
   return len(multi.Unwrap())>0
  }
- return errors.Is(err,context.Canceled)
+ if wrapped:=errors.Unwrap(err);wrapped!=nil{return onlyCanceled(wrapped)}
+ return err==context.Canceled
 }
 
 func command(args []string,out,stderr io.Writer)int{

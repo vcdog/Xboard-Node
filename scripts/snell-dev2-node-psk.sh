@@ -17,6 +17,11 @@ go mod edit -replace="github.com/sagernet/sing-box=$tmp/core"
 go mod edit -replace="github.com/sagernet/sing=$tmp/core/.snell-compat/sing"
 go mod edit -replace="github.com/sagernet/sing-snell=$tmp/core/.snell-compat/sing-snell"
 if [[ "${XSE_HTTP_CI:-0}" == "1" && -n "${XSE_HTTP_FIXTURE:-}" ]]; then
+  if [[ "${XSE_PRODUCT_HTTP_CI:-0}" == "1" ]]; then
+    go build -mod=mod -tags=xboard_snell_preview -trimpath -ldflags "-X main.buildRevision=$(git -C "$root" rev-parse HEAD)" -o "$tmp/xboard-node-snell" ./cmd/xboard-node-snell
+    XSE_M6_TEST_BINARY="$tmp/xboard-node-snell" go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=120s -v -run '^TestM6RealLaravelManagedNode$' ./cmd/xboard-node-snell
+    exit
+  fi
   selector='^TestSnellPreviewM53LaravelHTTPUAT$'
   if [[ "${XSE_QUOTA_HTTP_CI:-0}" == "1" ]]; then
     selector='^TestSnellPreviewM53LaravelQuotaUAT$'
