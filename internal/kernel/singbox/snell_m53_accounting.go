@@ -29,7 +29,8 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  bindings:=map[int]snellcfg.AccountingBinding{}
  slots:=map[string]int{}
  var grantMu,captureMu,readyMu sync.Mutex
- ready:=[]snellcfg.DrainTarget{}
+ targets:=[]snellcfg.DrainTarget{}
+ refreshHint:=make(chan struct{},1)
  beforeApply:=func(snapshot *snellcfg.Snapshot)error{
   if !client.IsBillingPreview(){return nil}
   grantMu.Lock();defer grantMu.Unlock()
@@ -94,35 +95,35 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
   },deviceWake)}()
   defer func(){cancel();<-deviceDone}()
  }
- afterApply:=func(snapshot snellcfg.Snapshot)error{
-  if client.IsDeviceSyncPreview(){select{case deviceWake<-struct{}{}:default:}}
+ // A removal may return before the last transport I/O exits. Revisit
+ // all applied targets on every sampling tick, not just on snapshot apply.
+ // Only sealed/quiescent slots with a durable capture may produce proof.
+ proveDrains:=func(ct *ConnTracker)error{
   if !client.IsResetDrainPreview(){return nil}
-  candidates:=[]snellcfg.DrainTarget{}
+  readyMu.Lock();pending:=append([]snellcfg.DrainTarget(nil),targets...);readyMu.Unlock()
   newlySealed:=[]snellcfg.DrainTarget{}
-  ct:=s.connTrackerSafe()
   grantMu.Lock()
-  for _,t:=range *snapshot.DrainTargets{
-   if t.Acked||t.Conflicted{continue}
-   if reporter.HasResetDrainProof(t.UserID,t.GrantID){candidates=append(candidates,t);continue}
+  for _,t:=range pending{
+   if t.Acked||t.Conflicted||reporter.HasResetDrainProof(t.UserID,t.GrantID){continue}
    if slot,ok:=slots[t.GrantID];ok&&ct!=nil&&bindings[slot].UserID==t.UserID&&ct.snellSlotQuiescent(slot){
     newlySealed=append(newlySealed,t)
    }
   }
   grantMu.Unlock()
-  // A captured, sealed slot cannot acquire new bytes. Persist its proof
-  // before enqueueing ACK; the reporter will drain pending reports first.
   if len(newlySealed)>0{
    if e:=capture(ct,false);e!=nil{return e}
    for _,t:=range newlySealed{
-    // Reopened, unproven accounting state remains available for reports
-    // but must never be upgraded to a proof merely by observing new bytes.
     if !reporter.ResetDrainProofWritable(){continue}
     if e:=reporter.RecordResetDrainProof(t.UserID,t.GrantID);e!=nil{return e}
-    candidates=append(candidates,t)
    }
   }
-  readyMu.Lock();ready=candidates;readyMu.Unlock()
-  if len(candidates)>0{select{case wake<-struct{}{}:default:}}
+  return nil
+ }
+ afterApply:=func(snapshot snellcfg.Snapshot)error{
+  if client.IsDeviceSyncPreview(){select{case deviceWake<-struct{}{}:default:}}
+  if !client.IsResetDrainPreview(){return nil}
+  readyMu.Lock();targets=append([]snellcfg.DrainTarget(nil),(*snapshot.DrainTargets)...);readyMu.Unlock()
+  // Sampler owns proof production, sender owns ACK. No network wait in apply.
   return nil
  }
  go func(){
@@ -131,12 +132,19 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
    select{
    case <-runCtx.Done():done<-nil;return
    case <-ticker.C:
-    if e:=capture(s.connTrackerSafe(),false);e!=nil{done<-e;cancel();return}
+    ct:=s.connTrackerSafe()
+    if e:=capture(ct,false);e!=nil{done<-e;cancel();return}
+    if e:=proveDrains(ct);e!=nil{done<-e;cancel();return}
     select{case wake<-struct{}{}:default:}
    }
   }
  }()
  go func(){
+  // One bounded ACK attempt per target/revision per second; successful
+  // ACKs are not sent again until a genuinely different revision appears.
+  type ackKey struct{request,grant string;revision int64}
+  type ackState struct{at time.Time;ok bool}
+  attempts:=map[ackKey]ackState{}
   for{
    select{
    case <-runCtx.Done():done<-nil;return
@@ -146,15 +154,22 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
      return
     }
     if client.IsResetDrainPreview(){
-     readyMu.Lock();targets:=append([]snellcfg.DrainTarget(nil),ready...);readyMu.Unlock()
-     for _,t:=range targets{
+     readyMu.Lock();pending:=append([]snellcfg.DrainTarget(nil),targets...);readyMu.Unlock()
+     live:=map[ackKey]bool{}
+     for _,t:=range pending{
+      if t.Acked||t.Conflicted{continue}
+      k:=ackKey{t.RequestID,t.GrantID,t.Revision};live[k]=true
       if runCtx.Err()!=nil{break}
+      old:=attempts[k];if old.ok||(!old.at.IsZero()&&time.Since(old.at)<time.Second){continue}
       if reporter.CanConfirmResetDrain(t.UserID,t.GrantID){
-       // A final report may have advanced the panel revision. An ACK
-       // rejection is safe; retry only with a newly applied snapshot.
-       _=client.AcknowledgeResetDrain(runCtx,t)
+       e:=client.AcknowledgeResetDrain(runCtx,t)
+       attempts[k]=ackState{at:time.Now(),ok:e==nil}
+       // A committed final report can advance revision after the snapshot.
+       // Request a fresh authoritative snapshot; never guess a revision.
+       if errors.Is(e,snellcfg.ErrControlDenied){select{case refreshHint<-struct{}{}:default:}}
       }
      }
+     for k:=range attempts{if !live[k]{delete(attempts,k)}}
     }
    }
   }
@@ -199,7 +214,7 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  }
  // runM5Local invokes finish only after checking it owns a stopped box.
  // This caller already checked and owns this dedicated instance.
- err=s.runM5Local(runCtx,client,refresh,beforeApply,afterApply,finish,udp)
+ err=s.runM5Local(runCtx,client,refresh,beforeApply,afterApply,finish,udp,refreshHint)
  return errors.Join(retErr,err)
 }
 

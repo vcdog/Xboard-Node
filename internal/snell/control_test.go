@@ -119,3 +119,25 @@ func TestM53DrainContract(t *testing.T){
  legacy:=c.IsolatedBillingPreview();legacy.resetDrain=false
  if legacy.AcknowledgeResetDrain(ctx,target)==nil{t.Fatal("ungated ACK accepted")}
 }
+
+// Local refresh hints cannot grant a lease; they only trigger another
+// authenticated request and share the one-second WSS debounce.
+func TestM53LocalRefreshHint(t *testing.T){
+ var calls atomic.Int32
+ c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  calls.Add(1)
+  var req struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`}
+  _=json.NewDecoder(r.Body).Decode(&req)
+  _=json.NewEncoder(w).Encode(Snapshot{ScopeID:1,NodeID:11,Nonce:req.Nonce,LeaseSeconds:60,Version:6,Mode:"default",Port:42302,DerivationKey:strings.Repeat("ab",32),Users:[]SnapshotUser{}})
+ }))
+ ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second);defer cancel()
+ hints:=make(chan struct{},1);applied:=make(chan time.Time,4);done:=make(chan error,1)
+ go func(){done<-c.RunLeaseWithHints(ctx,15*time.Second,func(Snapshot)error{applied<-time.Now();return nil},func()error{return nil},hints)}()
+ var first time.Time
+ select{case first=<-applied:case <-ctx.Done():t.Fatal("initial fetch")}
+ hints<-struct{}{}
+ select{case second:=<-applied:if second.Sub(first)<850*time.Millisecond||second.Sub(first)>3*time.Second{t.Fatal("hint not debounced",second.Sub(first))}
+ case <-ctx.Done():t.Fatal("hint not refreshed")}
+ cancel();<-done
+ if calls.Load()!=2{t.Fatal("unexpected number of fetches",calls.Load())}
+}

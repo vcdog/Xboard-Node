@@ -155,6 +155,12 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
 // bounded by the current lease. Callbacks must be local and bounded; a
 // blocked runtime update/stop is a separate failure mode to test in UAT.
 func(c *ControlClient) RunLease(ctx context.Context,interval time.Duration,apply func(Snapshot)error,revoke func()error) error{
+ return c.RunLeaseWithHints(ctx,interval,apply,revoke,nil)
+}
+
+// Local hints (e.g. a rejected drain revision) have exactly the same
+// bounded authority as WSS hints: request a fresh authenticated snapshot.
+func(c *ControlClient) RunLeaseWithHints(ctx context.Context,interval time.Duration,apply func(Snapshot)error,revoke func()error,hints <-chan struct{}) error{
  if interval<=0||interval>15*time.Second||apply==nil||revoke==nil||(c.watch&&(!c.billing||interval<time.Second)){return errors.New("snell: invalid refresh policy")}
  if err:=revoke();err!=nil{return err}
  var wake chan struct{}
@@ -190,10 +196,14 @@ func(c *ControlClient) RunLease(ctx context.Context,interval time.Duration,apply
   delay:=interval
   if active{delay=min(delay,time.Until(deadline))}
   timer:=time.NewTimer(max(delay,0))
+  hinted:=false
   select{
   case <-ctx.Done():timer.Stop()
   case <-timer.C:
-  case <-wake:
+  case <-wake:hinted=true
+  case <-hints:hinted=true
+  }
+  if hinted{
    timer.Stop()
    // Collapse bursts and limit accelerated HTTP requests to one per second.
    // Never postpone a due lease revocation to wait for this debounce.

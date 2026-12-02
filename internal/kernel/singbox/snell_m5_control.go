@@ -19,10 +19,10 @@ import (
 // the initial node config immutable for this process.
 func(s *SingBox) RunM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration)error{
  if client!=nil&&client.IsBillingPreview(){return errors.New("snell: billing requires durable accounting runner")}
- return s.runM5Local(ctx,client,interval,nil,nil,nil,false)
+ return s.runM5Local(ctx,client,interval,nil,nil,nil,false,nil)
 }
 
-func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,afterApply func(snellcfg.Snapshot)error,finish func(),udp bool)error{
+func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,afterApply func(snellcfg.Snapshot)error,finish func(),udp bool,hints <-chan struct{})error{
  if client==nil||s.IsRunning(){return errors.New("snell: fresh local preview required")}
  limits:=limiter.New()
  speed:=limiter.NewSpeedTracker(limits)
@@ -86,7 +86,7 @@ func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,i
   return nil
  }
  if finish==nil{defer s.Stop()}else{defer finish()}
- return client.RunLease(ctx,interval,apply,revoke)
+ return client.RunLeaseWithHints(ctx,interval,apply,revoke,hints)
 }
 
 func snellLimitUsers(users []model.UserSpec)[]model.UserSpec{
