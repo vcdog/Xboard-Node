@@ -74,9 +74,13 @@ func TestSnellPreviewM53LaravelMixedWireUAT(t *testing.T){
  nativeUsers:=fetchNative()
  if len(nativeUsers)!=1||nativeUsers[0].ID!=11||nativeUsers[0].UUID!=snapshot.Users[0].UUID||nativeUsers[0].DeviceLimit!=2{t.Fatal("native user policy mismatch")}
  cfg:=func()config.KernelConfig{return config.KernelConfig{Type:"singbox",ConfigDir:t.TempDir(),LogLevel:"error"}}
+ target,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer target.Close()
+ go func(){for{c,e:=target.Accept();if e!=nil{return};go func(){defer c.Close();_,_=io.Copy(c,c)}()}}()
  v:=New(cfg())
  v.SetDeviceLimitFunc(func(uuid string)(int,bool){return 2,uuid==nativeUsers[0].UUID})
- if e=v.Start(&model.NodeSpec{Protocol:"vless",ListenIP:"127.0.0.1",ServerPort:24020,Network:"tcp"},nativeUsers,kernel.TLSCert{});e!=nil{t.Fatal("original VLESS start",e)}
+ // Only the isolated CI echo endpoint is exempt from the native private
+ // address block. Keep the default production routing protections intact.
+ if e=v.Start(&model.NodeSpec{Protocol:"vless",ListenIP:"127.0.0.1",ServerPort:24020,Network:"tcp",CustomRoutes:[]map[string]any{{"ip_cidr":[]string{"127.0.0.1/32"},"port":[]int{target.Addr().(*net.TCPAddr).Port},"outbound":"direct"}}},nativeUsers,kernel.TLSCert{});e!=nil{t.Fatal("original VLESS start",e)}
  defer v.Stop()
  s:=New(cfg());dir:=t.TempDir();if e=os.Chmod(dir,0700);e!=nil{t.Fatal(e)}
  done:=make(chan error,1)
@@ -84,8 +88,6 @@ func TestSnellPreviewM53LaravelMixedWireUAT(t *testing.T){
  defer func(){cancel();select{case e:=<-done:if e==nil||e.Error()!=context.Canceled.Error(){t.Errorf("Snell shutdown: %v",e)};case <-time.After(8*time.Second):t.Error("Snell shutdown timeout")}}()
  wait:=func(label string,f func()bool){t.Helper();until:=time.Now().Add(12*time.Second);for !f(){if time.Now().After(until){t.Fatal(label)};time.Sleep(100*time.Millisecond)}}
  wait("Snell not running",s.IsRunning)
- target,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer target.Close()
- go func(){for{c,e:=target.Accept();if e!=nil{return};go func(){defer c.Close();_,_=io.Copy(c,c)}()}}()
  destination:=singM.ParseSocksaddr(target.Addr().String())
  open:=func(ip,addr string)net.Conn{
   t.Helper();d:=net.Dialer{Timeout:2*time.Second,LocalAddr:&net.TCPAddr{IP:net.ParseIP(ip)}}
