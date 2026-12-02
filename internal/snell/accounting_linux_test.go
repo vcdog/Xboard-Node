@@ -256,5 +256,6 @@ func TestM53ResetDrainProofRecoveryAndUnknownGrantFailsClosed(t *testing.T){
  if b.CanConfirmResetDrain(2,unknown)||b.CanConfirmResetDrain(2,g){t.Fatal("unproven or wrong user confirmed")}
  if e=b.RecordResetDrainProof(2,unknown);e==nil{t.Fatal("previous process uncheckpointed usage incorrectly treated as proven")}
  if e=b.Close();e!=nil{t.Fatal(e)}
- if bad,e:=OpenAccountingReporter(c.IsolatedBillingPreview(),dir);e==nil{bad.Close();t.Fatal("proof state downgrade accepted")}
+ legacy:=*c;legacy.resetDrain=false
+ if bad,e:=OpenAccountingReporter(&legacy,dir);e==nil{bad.Close();t.Fatal("proof state downgrade accepted")}
 }
