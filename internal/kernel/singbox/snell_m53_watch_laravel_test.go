@@ -16,6 +16,7 @@ import (
  "net/http/httputil"
  "net/url"
  "os"
+ "os/exec"
  "path/filepath"
  "strings"
  "sync/atomic"
@@ -87,8 +88,39 @@ func TestSnellPreviewM53LaravelWatchUAT(t *testing.T){
    if frame.ScopeID!=6||frame.NodeID!=16{t.Fatal("foreign event")}
    if frame.Event=="native.changed"{break}
   }
-  _=probe.Close()
   t.Log("PASS native UserObserver/NodeUserSyncJob event reaches scoped WSS as hint")
+  if os.Getenv("XSE_WATCH_QUOTA_CI")=="1" {
+   // The CI fixture seeds an already-exhausted, non-admitted user in
+   // this group and puts it in the original traffic:pending_check set.
+   // Its entitlement fingerprint cannot change at this point. Only the
+   // actual native quota command can generate this notification.
+   workspace:=os.Getenv("GITHUB_WORKSPACE")
+   panel:=filepath.Join(workspace,"upstream-panel")
+   if !filepath.IsAbs(workspace)||os.Getenv("DB_HOST")!="127.0.0.1"||
+    os.Getenv("DB_DATABASE")!="xse_http_ci"||os.Getenv("DB_USERNAME")!="xse_ci"||
+    os.Getenv("DB_PASSWORD")!="ci-http-not-production"||os.Getenv("APP_ENV")!="testing"{t.Fatal("not an isolated quota command fixture")}
+   if st,err:=os.Stat(filepath.Join(panel,"artisan"));err!=nil||!st.Mode().IsRegular(){t.Fatal("native quota command unavailable")}
+   // Drain any pending hint from the preceding admin event; use a new
+   // authenticated subscription, then wait for the original command.
+   _=probe.Close()
+   time.Sleep(1200*time.Millisecond)
+   quotaProbe,resp,err:=dialer.DialContext(ctx,addr,http.Header{"Authorization":[]string{"Bearer "+f.ScopeToken}})
+   if err!=nil{if resp!=nil&&resp.Body!=nil{resp.Body.Close()};t.Fatal("quota event probe handshake")}
+   defer quotaProbe.Close()
+   _=quotaProbe.SetReadDeadline(time.Now().Add(5*time.Second))
+   if err=quotaProbe.ReadJSON(&frame);err!=nil||frame.Event!="ready"{t.Fatal("quota event probe not ready",err)}
+   cmd:=exec.CommandContext(ctx,"php","artisan","check:traffic-exceeded")
+   cmd.Dir=panel
+   if err=cmd.Run();err!=nil{t.Fatal("native check:traffic-exceeded failed",err)}
+   for {
+    if err=quotaProbe.ReadJSON(&frame);err!=nil{t.Fatal("native quota command hint missing",err)}
+    if frame.ScopeID!=6||frame.NodeID!=16{t.Fatal("foreign quota event")}
+    if frame.Event=="native.changed"{break}
+   }
+   _=quotaProbe.Close()
+   t.Log("PASS actual native check:traffic-exceeded delivers scoped WSS hint")
+  }
+  _=probe.Close()
  }
  client,e:=snellcfg.NewControlClientWithRoots(server.URL,f.ScopeToken,6,16,roots);if e!=nil{t.Fatal(e)}
  client=client.ResetDrainPreview().WatchPreview()
