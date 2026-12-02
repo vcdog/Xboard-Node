@@ -86,9 +86,10 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
  if c.Ingress!=nil{
   if machine||c.EnableUDP||c.Ingress.Validate()!=nil{return c,nil,errors.New("invalid single-node private ingress preview")}
  }
- if c.RefreshSeconds==0{c.RefreshSeconds=10}
- if c.SampleMilliseconds==0{c.SampleMilliseconds=1000}
- if c.RefreshSeconds<2||c.RefreshSeconds>15||c.SampleMilliseconds<100||c.SampleMilliseconds>5000{
+ if c.RefreshSeconds==0{if machine{c.RefreshSeconds=15}else{c.RefreshSeconds=10}}
+ if c.SampleMilliseconds==0{if machine{c.SampleMilliseconds=5000}else{c.SampleMilliseconds=1000}}
+ if c.RefreshSeconds<2||c.RefreshSeconds>15||c.SampleMilliseconds<100||c.SampleMilliseconds>5000||
+  machine&&(c.RefreshSeconds!=15||c.SampleMilliseconds!=5000){
   return c,nil,errors.New("refresh or sample interval outside allowed range")
  }
  if e=ValidateDir(c.StateDir);e!=nil{return c,nil,e}

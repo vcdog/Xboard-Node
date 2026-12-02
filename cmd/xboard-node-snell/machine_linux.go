@@ -22,6 +22,7 @@ import (
 
 const machineMarker=".machine-recovery-required"
 const machineStopTimeout=25*time.Second
+const machineStartStagger=250*time.Millisecond
 
 type machineChild struct{
  id int64
@@ -68,7 +69,9 @@ func childConfig(c settings,id int64)(string,error){
  return path,syncDir(c.StateDir)
 }
 
-func startMachineChild(exe string,c settings,id int64,events chan<- *machineChild,out io.Writer)(*machineChild,error){
+func startMachineChild(ctx context.Context,exe string,c settings,id int64,events chan<- *machineChild,out io.Writer)(*machineChild,error){
+ timer:=time.NewTimer(machineStartStagger)
+ select{case <-ctx.Done():timer.Stop();return nil,ctx.Err();case <-timer.C:}
  path,e:=childConfig(c,id);if e!=nil{return nil,e}
  cmd:=exec.Command(exe,"run","--config",path)
  // Never send tokens as argv or inherit a child's uncontrolled log output.
@@ -157,7 +160,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
    for _,id:=range ids{
     if ctx.Err()!=nil{return nil}
     if children[id]!=nil{continue}
-    child,e:=startMachineChild(exe,c,id,events,out);if e!=nil{return e}
+    child,e:=startMachineChild(ctx,exe,c,id,events,out);if e!=nil{return e}
     children[id]=child
    }
   }

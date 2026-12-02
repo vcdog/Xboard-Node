@@ -60,7 +60,7 @@ func publish(src,dest string)error{
 func initConfig(args []string,forced string)error{
  f:=flags("config init");mode:=f.String("mode",forced,"");url:=f.String("panel-url","","");scope:=f.Int64("scope-id",0,"")
  node:=f.Int64("node-id",0,"");machine:=f.Int64("machine-id",0,"");token:=f.String("token-file","","");ca:=f.String("ca-file","","")
- refresh:=f.Int("refresh-seconds",10,"");sample:=f.Int("sample-milliseconds",1000,"")
+ refresh:=f.Int("refresh-seconds",0,"");sample:=f.Int("sample-milliseconds",0,"")
  watch:=f.Bool("watch",false,"");devices:=f.Bool("devices",false,"")
  if badArgs(f,args)||(*mode!="node"&&*mode!="machine")||forced!=""&&forced!=*mode||*scope<=0||
   (*mode=="node"&&(*node<=0||*machine!=0))||(*mode=="machine"&&(*machine<=0||*node!=0))||*token==""{
@@ -70,6 +70,8 @@ func initConfig(args []string,forced string)error{
  if e=inactive();e!=nil{return e}
  if exists(confDir+"/.upgrade-in-progress"){return errors.New("interrupted installation requires review")}
  m,e:=serviceMode();if e!=nil||m!=*mode{return errors.New("binding mode must match installed service mode")}
+ if *refresh==0{if *mode=="machine"{*refresh=15}else{*refresh=10}}
+ if *sample==0{if *mode=="machine"{*sample=5000}else{*sample=1000}}
  uid,gid,e:=owner();if e!=nil{return e}
  if exists(configFile)||exists(detachedFile)||exists(confDir+"/token")||exists(confDir+"/ca.pem"){return errors.New("configuration or credential already exists; refusing replacement")}
  dir,e:=os.Open(stateDir);if e!=nil{return errors.New("state directory unavailable")}

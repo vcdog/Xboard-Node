@@ -14,6 +14,7 @@ func TestManagedMachineInventory(t *testing.T){
  for _,tc:=range []struct{body string;ok bool}{
   {good,true},{`{"scope_id":7,"kind":"machine","native_machine_id":8,"nodes":[]}`,true},
   {strings.Replace(good,"[11,12]","[11,11]",1),false},
+  {strings.Replace(good,"[11,12]","[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]",1),false},
   {strings.Replace(good,"[11,12]","[12,11]",1),false},
   {strings.Replace(good,"[11,12]","null",1),false},
   {strings.Replace(good,"\"native_machine_id\":8","\"native_machine_id\":9",1),false},

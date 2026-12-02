@@ -44,7 +44,7 @@ func TestMachineRecoveryMarker(t *testing.T){
 func TestM6MachineSupervisorWire(t *testing.T){
  binary:=os.Getenv("XSE_M6_TEST_BINARY")
  if binary==""{t.Skip("requires built executable")}
- path,c:=localSettings(t);c.NodeID=0;c.NativeMachineID=8;c.RefreshSeconds=2;c.SampleMilliseconds=100
+ path,c:=localSettings(t);c.NodeID=0;c.NativeMachineID=8;c.RefreshSeconds=15;c.SampleMilliseconds=5000
  const uuid="123e4567-e89b-42d3-a456-000000000001"
  key:=strings.Repeat("b",64);grant:=strings.Repeat("c",64)
  listeners:=map[int64]net.Listener{};ports:=map[int64]int{}
