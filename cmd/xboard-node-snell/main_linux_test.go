@@ -22,6 +22,7 @@ import (
  "time"
 
  snell "github.com/cedar2025/xboard-node/internal/snell"
+ "github.com/cedar2025/xboard-node/internal/snellconfig"
  "github.com/sagernet/sing-snell/snellv6"
  M "github.com/sagernet/sing/common/metadata"
 )
@@ -118,12 +119,15 @@ func TestM6ExecutableWireAndSettlement(t *testing.T){
  defer wire.Close()
  if _,e=wire.Write([]byte("ping"));e!=nil{t.Fatal(e)}
  data:=make([]byte,4);if _,e=io.ReadFull(wire,data);e!=nil||string(data)!="ping"{t.Fatal("wire echo",e)}
+ obs,e:=snellconfig.ReadObservation(c.StateDir,1,11,time.Now())
+ if e!=nil||!obs.Listener||obs.Users!=1||obs.Port!=port||obs.PID!=cmd.Process.Pid{t.Fatal("applied runtime observation",obs,e)}
  // A process with the same accounting directory must fail before binding.
  dup:=exec.CommandContext(ctx,binary,"run","--config",path)
  if e=dup.Run();e==nil{t.Fatal("duplicate accounting writer accepted")}
  if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
  select{case e=<-done:stopped=true;if e!=nil{t.Fatal("shutdown failed",e,output.String())}
  case <-ctx.Done():t.Fatal("shutdown timeout")}
+ if _,e=snellconfig.ReadObservation(c.StateDir,1,11,time.Now());e==nil{t.Fatal("runtime observation survived clean stop")}
  mu.Lock();defer mu.Unlock()
  if up!=4||down!=4||len(seen)<1{t.Fatalf("durable actual payload totals: %d/%d",up,down)}
  if strings.Contains(output.String(),psk)||strings.Contains(output.String(),key)||strings.Contains(output.String(),strings.Repeat("a",64)){t.Fatal("credential leaked")}

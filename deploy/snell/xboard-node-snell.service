@@ -2,6 +2,7 @@
 Description=Xboard-Node Snell Edition (isolated M6 preview)
 Wants=network-online.target
 After=network-online.target
+ConditionPathExists=!/etc/xboard-node-snell/.upgrade-in-progress
 
 [Service]
 Type=simple

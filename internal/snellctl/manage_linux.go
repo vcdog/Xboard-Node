@@ -69,10 +69,12 @@ func initConfig(args []string,forced string)error{
  }
  unlock,e:=installedLock();if e!=nil{return e};defer unlock()
  if e=inactive();e!=nil{return e}
+ if exists(confDir+"/.upgrade-in-progress"){return errors.New("interrupted installation requires review")}
  m,e:=serviceMode();if e!=nil||m!=*mode{return errors.New("binding mode must match installed service mode")}
  uid,gid,e:=owner();if e!=nil{return e}
  if exists(configFile)||exists(detachedFile)||exists(confDir+"/token")||exists(confDir+"/ca.pem"){return errors.New("configuration or credential already exists; refusing replacement")}
- entries,e:=os.ReadDir(stateDir);if e!=nil||len(entries)!=0{return errors.New("state directory must be empty for a new binding; never reuse accounting state")}
+ dir,e:=os.Open(stateDir);if e!=nil{return errors.New("state directory unavailable")}
+ entries,e:=dir.Readdirnames(1);dir.Close();if len(entries)!=0||e!=nil&&!errors.Is(e,io.EOF){return errors.New("state directory must be empty for a new binding; never reuse accounting state")}
  raw,e:=readRootFile(*token,128);if e!=nil{return errors.New("root-owned 0600 token source required")}
  key:=strings.TrimSpace(string(raw));if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(key){return errors.New("invalid extension scope token")}
  t,e:=stagedFile("token",[]byte(key+"\n"),uid,gid);if e!=nil{return e};defer os.Remove(t)
@@ -98,12 +100,19 @@ func serviceAction(op string,out,errOut io.Writer)error{
  unlock,e:=installedLock();if e!=nil{return e};defer unlock()
  if op=="stop"||op=="disable"{return stream(out,errOut,systemctl,op,unit)}
  if op=="restart"{
+  before,e:=serviceInfo();if e!=nil||before.Result!="success"||before.Active=="failed"{return errors.New("previous failure requires review; no automatic restart")}
   if e=stream(out,errOut,systemctl,"stop",unit);e!=nil{return errors.New("previous shutdown failed")}
   if e=inactive();e!=nil{return e};op="start"
  }
  s,e:=serviceInfo();if e!=nil{return e}
  if op=="start"&&s.Active=="active"{fmt.Fprintln(out,"Edition already active.");return nil}
+ if op=="enable"&&s.Active=="active"{
+  if exists(confDir+"/.upgrade-in-progress"){return errors.New("interrupted installation requires review")}
+  if _,e:=installedInspect(false,false);e!=nil{return e}
+  return stream(out,errOut,systemctl,op,unit)
+ }
  if e=inactive();e!=nil{return e}
+ if exists(confDir+"/.upgrade-in-progress"){return errors.New("interrupted installation requires review")}
  l,e:=installedInspect(false,false);if e!=nil{return e}
  if l.MachineMarker=="recovery_required"||l.MachineMarker=="unknown"||l.StateProblem{
   return errors.New("recovery evidence requires review; no automatic start")
@@ -127,6 +136,7 @@ func bindingAction(op string,args []string)error{
  case "remove-machine":if *panel==""||*machine<=0||*node!=0{return errors.New("panel and machine ID required")};id=fmt.Sprintf("machine-%d",*machine)}
  unlock,e:=installedLock();if e!=nil{return e};defer unlock()
  if e=inactive();e!=nil{return e}
+ if exists(confDir+"/.upgrade-in-progress"){return errors.New("interrupted installation requires review")}
  s,e:=serviceInfo();if e!=nil||s.Enabled!="disabled"{return errors.New("disable edition service before detaching/restoring binding")}
  if _,_,e=owner();e!=nil{return e}
  mode,e:=serviceMode();if e!=nil{return e}
@@ -147,9 +157,12 @@ func lifecycle(args []string,out,errOut io.Writer)error{
  a:=[]string{installer,args[0]}
  switch args[0]{
  case "upgrade":
-  file:=f.String("file","","");sha:=f.String("sha256","","")
-  if badArgs(f,args[1:])||!snellconfig.AbsoluteClean(*file)||!regexp.MustCompile("^[a-fA-F0-9]{64}$").MatchString(*sha){return errors.New("local verified --file and --sha256 required")}
+  file:=f.String("file","","");sha:=f.String("sha256","","");ctl:=f.String("cli-file","","");cs:=f.String("cli-sha256","","")
+  hex:=regexp.MustCompile("^[a-fA-F0-9]{64}$")
+  if badArgs(f,args[1:])||!snellconfig.AbsoluteClean(*file)||!hex.MatchString(*sha)||
+   (*ctl==""&&*cs!="")||(*ctl!=""&&(!snellconfig.AbsoluteClean(*ctl)||!hex.MatchString(*cs))){return errors.New("verified local Node/CLI files and SHA256 required")}
   a=append(a,*file,*sha)
+  if *ctl!=""{a=append(a,*ctl,*cs)}
  case "rollback":if badArgs(f,args[1:]){return errors.New("unexpected rollback flags")}
  case "uninstall":yes:=f.Bool("yes",false,"");if badArgs(f,args[1:])||!*yes{return errors.New("uninstall requires --yes; retains all state")}
  }

@@ -27,7 +27,7 @@ jobs:
 
   native-regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -42,10 +42,17 @@ jobs:
       - run: bash scripts/snell-dev2-node-psk.sh snell-core-checkout
         env:
           XSE_M6_PACKAGE_DIR: ${{ runner.temp }}/xse-m6-candidate
+          XSE_M6_ARM64_PACKAGE_DIR: ${{ runner.temp }}/xse-m6-arm64-candidate
       - uses: actions/upload-artifact@v4
         with:
           name: xboard-node-snell-linux-amd64-m6-candidate
           path: ${{ runner.temp }}/xse-m6-candidate
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xboard-node-snell-linux-arm64-m6-candidate
+          path: ${{ runner.temp }}/xse-m6-arm64-candidate
           if-no-files-found: error
           retention-days: 7
       - if: always()

@@ -58,6 +58,7 @@ const help=`xbctl-snell commands (M6 preview, one installed scope):
   xbctl-snell billing inspect <node-id> [--output text|json]
   xbctl-snell recovery status|check [--output text|json]
   xbctl-snell upgrade --file PATH --sha256 SHA256
+      [--cli-file PATH --cli-sha256 SHA256]
   xbctl-snell rollback
   xbctl-snell uninstall --yes
 
@@ -73,6 +74,7 @@ Notes:
   Bind operations configure/detach a local scope only; no panel mutations.
   Machine child nodes are controlled by the panel. Detach preserves state.
   Health is diagnostic, not a settlement or external reachability proof.
+  Paired Node/CLI upgrade is recommended; runtime-only requires compatibility.
   No public health port, remote upgrade, purge, or forced recovery.
 `
 func flags(name string)*flag.FlagSet{f:=flag.NewFlagSet(name,flag.ContinueOnError);f.SetOutput(io.Discard);return f}
