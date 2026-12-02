@@ -3,6 +3,7 @@
 package singbox
 
 import (
+ "bytes"
  "context"
  "crypto/x509"
  "encoding/json"
@@ -15,6 +16,7 @@ import (
  "net/url"
  "os"
  "path/filepath"
+ "sync/atomic"
  "testing"
  "time"
 
@@ -33,13 +35,21 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
  if os.Getenv("GITHUB_ACTIONS")!="true"||os.Getenv("XSE_HTTP_CI")!="1"||!filepath.IsAbs(path)||filepath.Dir(path)!=os.Getenv("RUNNER_TEMP"){t.Fatal("not an isolated CI fixture")}
  st,e:=os.Lstat(path);if e!=nil||!st.Mode().IsRegular()||st.Mode().Perm()!=0600||st.Size()>4096{t.Fatal("unsafe fixture")}
  raw,e:=os.ReadFile(path);if e!=nil{t.Fatal("fixture read")}
- var f struct{ScopeTokens []string `json:"scope_tokens"`}
- if json.Unmarshal(raw,&f)!=nil||len(f.ScopeTokens)!=2||len(f.ScopeTokens[0])!=64||len(f.ScopeTokens[1])!=64||f.ScopeTokens[0]==f.ScopeTokens[1]{t.Fatal("invalid fixture")}
+ var f struct{ScopeTokens []string `json:"scope_tokens"`;AdminToken string `json:"admin_token"`}
+ if json.Unmarshal(raw,&f)!=nil||len(f.ScopeTokens)!=2||len(f.ScopeTokens[0])!=64||len(f.ScopeTokens[1])!=64||f.ScopeTokens[0]==f.ScopeTokens[1]||f.AdminToken==""{t.Fatal("invalid fixture")}
  upstream,_:=url.Parse("http://127.0.0.1:18082")
  proxy:=httputil.NewSingleHostReverseProxy(upstream)
  transport:=http.DefaultTransport.(*http.Transport).Clone();transport.Proxy=nil
  proxy.Transport=transport;defer transport.CloseIdleConnections()
- server:=httptest.NewTLSServer(proxy);defer server.Close()
+ var holdSecond,withheld atomic.Bool
+ server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  // Fault injection applies only to the disposable CI second scope's
+  // drain ACK; the actual Laravel accounting responses are untouched.
+  if holdSecond.Load()&&r.URL.Path=="/api/v2/server/snell/native/drain/ack"&&r.Header.Get("Authorization")=="Bearer "+f.ScopeTokens[1]{
+   withheld.Store(true);w.WriteHeader(http.StatusServiceUnavailable);return
+  }
+  proxy.ServeHTTP(w,r)
+ }));defer server.Close()
  roots:=x509.NewCertPool();roots.AddCert(server.Certificate())
  ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second);defer cancel()
  boxes:=make([]*SingBox,2)
@@ -124,9 +134,46 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
  if e=echo(1,6,"ping");e==nil{t.Fatal("node B exceeded reservation")}
  if e=echo(0,7,"ping");e!=nil{t.Fatal("unrelated quota user interrupted",e)}
  wait("same grant did not receive a monotonic topup",func()bool{_,_,lim,slot:=user(0,7);return slot==slotOther&&lim==48})
- if e=echo(0,7,"ping");e!=nil{t.Fatal("topup user interrupted",e)}
  if !boxes[0].IsRunning()||!boxes[1].IsRunning(){t.Fatal("quota exhaustion stopped a node")}
- // Ordered shutdown flushes any last counters to the actual Laravel
- // receipt transaction. PHP independently verifies all ledger balances.
  t.Log("PASS two real Snell TCP/UDP nodes honor globally weighted reservations")
+ // Exercise the very same real runtimes through the native reset barrier.
+ // Wait until final old reports are reflected in snapshots and both
+ // exhausted grants have been removed from the authorization list.
+ wait("exhausted grants not removed",func()bool{_,_,_,a:=user(0,6);_,_,_,b:=user(1,6);return a==0&&b==0})
+ admin:=server.Client();admin.Timeout=5*time.Second
+ admin.CheckRedirect=func(*http.Request,[]*http.Request)error{return errors.New("forbid redirects")}
+ type resetState struct{Status string `json:"status"`;Pending bool `json:"pending"`;Remaining int `json:"remaining"`}
+ callAdmin:=func(route string,body []byte,expected int)resetState{
+  t.Helper()
+  verb:=http.MethodGet;if body!=nil{verb=http.MethodPost}
+  req,e:=http.NewRequestWithContext(ctx,verb,server.URL+"/api/v2/xse-ci-admin/"+route,bytes.NewReader(body));if e!=nil{t.Fatal(e)}
+  req.Header.Set("Authorization","Bearer "+f.AdminToken);req.Header.Set("Accept","application/json");req.Header.Set("Content-Type","application/json")
+  res,e:=admin.Do(req);if e!=nil{t.Fatal("admin request",e)};defer res.Body.Close()
+  if res.StatusCode!=expected{t.Fatalf("admin route %s status %d expected %d",route,res.StatusCode,expected)}
+  var out resetState
+  if e=json.NewDecoder(io.LimitReader(res.Body,1048576)).Decode(&out);e!=nil{t.Fatal("invalid admin response",e)}
+  return out
+ }
+ resetBody:=[]byte("{\"user_id\":6,\"reason\":\"real quota drain fixture\"}")
+ status:=func()resetState{return callAdmin("snell/native/reset/status?user_id=6",nil,200)}
+ holdSecond.Store(true)
+ if callAdmin("traffic-reset/reset-user",resetBody,409).Status!="reset_pending"{t.Fatal("native reset did not defer")}
+ wait("first actual runtime ACK or delayed second ACK missing",func()bool{x:=status();return x.Pending&&x.Remaining==1&&withheld.Load()})
+ if callAdmin("traffic-reset/reset-user",resetBody,409).Status!="reset_pending"{t.Fatal("offline second runtime bypassed")}
+ // The unaffected user can still use its topped-up allowance during drain.
+ if e=echo(0,7,"ping");e!=nil{t.Fatal("topup user interrupted by reset",e)}
+ holdSecond.Store(false)
+ wait("both actual runtimes did not confirm drain",func()bool{x:=status();return x.Pending&&x.Remaining==0})
+ callAdmin("traffic-reset/reset-user",resetBody,200)
+ if status().Pending{t.Fatal("completed native reset still pending")}
+ wait("new quota generation not authorized",func()bool{
+  _,_,a,x:=user(0,6);_,_,b,y:=user(1,6)
+  return x>0&&y>0&&x!=slotA&&y!=slotB&&a>=8&&b>=8
+ })
+ if e=echo(0,6,"ping");e!=nil{t.Fatal("new A quota",e)}
+ if e=echo(1,6,"ping");e!=nil{t.Fatal("new B quota",e)}
+ if !boxes[0].IsRunning()||!boxes[1].IsRunning(){t.Fatal("reset stopped a node")}
+ // Ordered shutdown flushes any last counters to the actual Laravel
+ // receipt transaction. PHP independently verifies both generations.
+ t.Log("PASS real two-node reset waits for all ACKs, releases old quota and admits new generation")
 }
