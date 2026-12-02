@@ -50,6 +50,7 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  backend:=http.DefaultTransport.(*http.Transport).Clone();backend.Proxy=nil
  proxy.Transport=backend;defer backend.CloseIdleConnections()
  var mu sync.Mutex
+ var expectedScopeID int64
  reports:=map[int64]int{}
  settledReports:=map[int64]int{}
  snapshots:=map[int64]snell.Snapshot{}
@@ -63,7 +64,7 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
    if nodeID,ok:=resp.Request.Context().Value(machineSnapshotNodeContextKey{}).(int64);ok{
     body,e:=io.ReadAll(io.LimitReader(resp.Body,1048577));if e!=nil||len(body)>1048576{return fmt.Errorf("invalid snapshot response body")};resp.Body.Close()
     var snapshot snell.Snapshot
-    if json.Unmarshal(body,&snapshot)!=nil||snapshot.NodeID!=nodeID||snapshot.ScopeID!=int64(sid)||len(snapshot.Users)!=1{return fmt.Errorf("invalid child snapshot identity")}
+    if json.Unmarshal(body,&snapshot)!=nil||snapshot.NodeID!=nodeID||snapshot.ScopeID!=expectedScopeID||expectedScopeID<=0||len(snapshot.Users)!=1{return fmt.Errorf("invalid child snapshot identity")}
     snapshots[nodeID]=snapshot
     resp.Body=io.NopCloser(bytes.NewReader(body))
    }
@@ -124,6 +125,7 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
   "name":"M6.9 real Machine supervisor 16-node","kind":"machine","native_machine_id":int64(machine),
  },200)
  sid,ok:=scope["scope_id"].(float64);if !ok||sid<1{t.Fatal("managed Machine scope missing")}
+ expectedScopeID=int64(sid)
  token,ok:=scope["token"].(string);if !ok||len(token)!=64{t.Fatal("Machine scope credential missing")}
  const nodeCount=16
  ids:=make([]int64,0,nodeCount);ports:=make(map[int64]int,nodeCount)
