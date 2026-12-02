@@ -8,6 +8,7 @@ import (
  "crypto/x509"
  "encoding/json"
  "errors"
+ "fmt"
  "io"
  "net"
  "net/http"
@@ -51,18 +52,38 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
   proxy.ServeHTTP(w,r)
  }));defer server.Close()
  roots:=x509.NewCertPool();roots.AddCert(server.Certificate())
- ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second);defer cancel()
+ ctx,cancel:=context.WithTimeout(context.Background(),45*time.Second);defer cancel()
  boxes:=make([]*SingBox,2)
  clients:=make([]*snellcfg.ControlClient,2)
  done:=make([]chan error,2)
+ dirs:=make([]string,2)
+ stops:=make([]context.CancelFunc,2)
+ startNode:=func(i int){
+  t.Helper()
+  boxes[i]=New(config.KernelConfig{Type:"singbox",ConfigDir:t.TempDir(),LogLevel:"error"})
+  run,stop:=context.WithCancel(ctx);stops[i]=stop
+  ch:=make(chan error,1);done[i]=ch
+  box,client,dir:=boxes[i],clients[i],dirs[i]
+  go func(){ch<-box.RunM5AccountingLocal(run,client,dir,time.Second,100*time.Millisecond,true)}()
+ }
+ stopNode:=func(i int)error{
+  if stops[i]==nil{return nil}
+  stops[i]();stops[i]=nil
+  select{
+  case e:=<-done[i]:
+   // Do not accept a joined accounting/flush failure merely because it
+   // also contains context.Canceled.
+   if e==nil||e.Error()!=context.Canceled.Error(){return errors.New("node stop did not prove a clean shutdown: "+fmt.Sprint(e))}
+   return nil
+  case <-time.After(8*time.Second):return errors.New("node did not stop")
+  }
+ }
  for i:=range boxes{
   c,e:=snellcfg.NewControlClientWithRoots(server.URL,f.ScopeTokens[i],int64(4+i),int64(14+i),roots);if e!=nil{t.Fatal(e)}
   clients[i]=c.QuotaReservationPreview()
-  boxes[i]=New(config.KernelConfig{Type:"singbox",ConfigDir:t.TempDir(),LogLevel:"error"})
-  dir:=t.TempDir();if e=os.Chmod(dir,0700);e!=nil{t.Fatal(e)}
-  done[i]=make(chan error,1)
-  go func(i int,dir string){done[i]<-boxes[i].RunM5AccountingLocal(ctx,clients[i],dir,time.Second,100*time.Millisecond,true)}(i,dir)
-  defer func(i int){cancel();select{case e:=<-done[i]:if !errors.Is(e,context.Canceled){t.Errorf("node %d exit: %v",i,e)};case <-time.After(8*time.Second):t.Errorf("node %d did not stop",i)}}(i)
+  dirs[i]=t.TempDir();if e=os.Chmod(dirs[i],0700);e!=nil{t.Fatal(e)}
+  startNode(i)
+  defer func(i int){if e:=stopNode(i);e!=nil{t.Errorf("node %d: %v",i,e)}}(i)
   if i==0{deadline:=time.Now().Add(8*time.Second);for !boxes[0].IsRunning(){if time.Now().After(deadline){t.Fatal("first node not started")};time.Sleep(50*time.Millisecond)}}
  }
  wait:=func(label string,f func()bool){t.Helper();deadline:=time.Now().Add(8*time.Second);for !f(){if time.Now().After(deadline){t.Fatal(label)};time.Sleep(50*time.Millisecond)}}
@@ -117,7 +138,29 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
   if n,e:=c.WriteTo([]byte("abc"),packet.LocalAddr());e!=nil||n!=3{t.Fatal("UDP upload",e)}
   var out [32]byte;n,_,e:=c.ReadFrom(out[:]);if e!=nil||string(out[:n])!="reply:abc"{t.Fatal("UDP echo",e)}
  }
- if e=echo(0,6,"ping");e!=nil{t.Fatal(e)};udpEcho(0)
+ if e=echo(0,6,"ping");e!=nil{t.Fatal(e)}
+ // Perform a real orderly restart after eight accepted bytes. Retain a
+ // copy of the clean checkpoint to test single-use SQL ownership.
+ if e=stopNode(0);e!=nil{t.Fatal(e)}
+ clean,e:=os.ReadFile(filepath.Join(dirs[0],"traffic-state.json"));if e!=nil{t.Fatal("clean checkpoint read")}
+ copiedDir:=t.TempDir();if e=os.Chmod(copiedDir,0700);e!=nil{t.Fatal(e)}
+ if e=os.WriteFile(filepath.Join(copiedDir,"traffic-state.json"),clean,0600);e!=nil{t.Fatal(e)}
+ startNode(0)
+ wait("real orderly restart did not restore allowance",func()bool{
+  if !boxes[0].IsRunning(){return false}
+  s:=boxes[0];s.mu.RLock();defer s.mu.RUnlock()
+  for _,u:=range s.users{if u.ID==6{return u.SnellQuotaRawLimit==40&&u.SnellQuotaBaseUsed==8}}
+  return false
+ })
+ _,_,_,slotA=user(0,6);_,_,_,slotOther=user(0,7)
+ if !boxes[1].IsRunning(){t.Fatal("healthy second node stopped")}
+ copied,e:=snellcfg.OpenAccountingReporter(clients[0],copiedDir);if e!=nil{t.Fatal(e)}
+ defer copied.Close()
+ if e=copied.Begin(ctx);e!=nil{t.Fatal(e)}
+ if _,e=copied.ResumeQuotaControl(ctx);e==nil{t.Fatal("copied clean checkpoint reused SQL owner")}
+ _=copied.Close()
+ t.Log("PASS real orderly restart retains spent allowance; copied checkpoint cannot take ownership twice")
+ udpEcho(0)
  if e=echo(0,6,"0123456789");e!=nil{t.Fatal(e)} // node A 17 up + 23 down
  if e=echo(1,6,"ping");e!=nil{t.Fatal(e)};udpEcho(1)
  if e=echo(1,6,"ok");e!=nil{t.Fatal(e)}
@@ -128,7 +171,7 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
  wait("real wire usage did not reach exact ceilings",func()bool{
   a,_,_:=boxes[0].connTrackerSafe().GetUserTraffic()
   b,_,_:=boxes[1].connTrackerSafe().GetUserTraffic()
-  return a[slotA]==[2]int64{17,23}&&b[slotB]==[2]int64{10,15}
+  return a[slotA]==[2]int64{13,19}&&b[slotB]==[2]int64{10,15}
  })
  if e=echo(0,6,"ping");e==nil{t.Fatal("node A exceeded reservation")}
  if e=echo(1,6,"ping");e==nil{t.Fatal("node B exceeded reservation")}
