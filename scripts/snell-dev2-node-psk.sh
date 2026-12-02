@@ -49,6 +49,6 @@ if [[ -n "${XSE_M6_PACKAGE_DIR:-}" ]]; then
   install -m 0755 deploy/snell/install.sh deploy/snell/xbctl-snell "$XSE_M6_PACKAGE_DIR/"
   install -m 0644 deploy/snell/xboard-node-snell.service docs/snell-m6-executable.md "$XSE_M6_PACKAGE_DIR/"
   (cd "$XSE_M6_PACKAGE_DIR" && sha256sum xboard-node-snell install.sh xbctl-snell xboard-node-snell.service snell-m6-executable.md > SHA256SUMS.txt)
-  bash -n deploy/snell/install.sh deploy/snell/xbctl-snell deploy/snell/test-install.sh
+  for script in deploy/snell/install.sh deploy/snell/xbctl-snell deploy/snell/test-install.sh; do bash -n "$script"; done
   sudo env GITHUB_ACTIONS=true XSE_INSTALL_CI=1 bash deploy/snell/test-install.sh "$tmp/xboard-node-snell"
 fi

@@ -55,9 +55,10 @@ func command(args []string,out,stderr io.Writer)int{
   fmt.Fprintln(out,"Snell Edition Machine stopped")
   return 0
  }
- fmt.Fprintln(out,"Snell Edition M6 loopback preview starting")
+ if c.Ingress==nil{fmt.Fprintln(out,"Snell Edition M6 loopback preview starting")}else{fmt.Fprintln(out,"Snell Edition M6 restricted private ingress preview starting")}
  box:=singbox.New(config.KernelConfig{Type:"singbox",ConfigDir:c.StateDir,LogLevel:"error"})
- e=box.RunM5AccountingLocal(ctx,client,c.StateDir,c.refresh(),c.sample(),c.EnableUDP)
+ if c.Ingress==nil{e=box.RunM5AccountingLocal(ctx,client,c.StateDir,c.refresh(),c.sample(),c.EnableUDP)
+ }else{e=box.RunM6AccountingIngress(ctx,client,c.StateDir,c.refresh(),c.sample(),*c.Ingress)}
  if e!=nil&&!(ctx.Err()!=nil&&onlyCanceled(e)){
   // Do not print arbitrary kernel / HTTP / persisted-state errors containing
   // client credentials. An unsuccessful stop is never reported as clean.

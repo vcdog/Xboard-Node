@@ -23,25 +23,54 @@ func(s *SingBox) RunM5Local(ctx context.Context,client *snellcfg.ControlClient,i
 }
 
 func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,afterApply func(snellcfg.Snapshot)error,finish func(),udp bool,hints <-chan struct{})error{
- if client==nil||s.IsRunning(){return errors.New("snell: fresh local preview required")}
+ return s.runM5Control(ctx,client,interval,beforeApply,afterApply,finish,udp,hints,nil)
+}
+
+func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,afterApply func(snellcfg.Snapshot)error,finish func(),udp bool,hints <-chan struct{},ingress *snellcfg.IngressConfig)error{
+ if client==nil||s.IsRunning()||(ingress==nil&&client.IngressIP()!="")||(ingress!=nil&&
+  (ingress.Validate()!=nil||ingress.ListenIP!=client.IngressIP()||udp||!client.IsIsolationPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview())){
+  return errors.New("snell: fresh restricted runtime required")
+ }
  limits:=limiter.New()
  speed:=limiter.NewSpeedTracker(limits)
  s.SetSpeedLimitFunc(speed.GetLimiter)
  s.SetDeviceLimitFunc(limits.GetDeviceLimitByUUID)
  var spec *model.NodeSpec
  var previous []model.UserSpec
+ var lastNonce string
  revoke:=func()error{
   if !s.IsRunning(){return nil}
   _,_,e:=s.UpdateUsers(nil)
   if e!=nil{s.Stop();return e}
   limits.UpdateUsers(nil);speed.UpdateBuckets()
   previous=nil
+  if ingress!=nil&&lastNonce!=""{
+   // Revoke data-plane access first. A lost final readiness update
+   // merely expires on the panel; it must not block local revocation.
+   readyCtx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+   _=client.IngressReady(readyCtx,lastNonce,[]int64{});cancel()
+   lastNonce=""
+  }
+  return nil
+ }
+ applied:=func(snapshot snellcfg.Snapshot)error{
+  if ingress!=nil{
+   ids:=make([]int64,0,len(snapshot.Users))
+   if s.IsRunning(){for _,u:=range snapshot.Users{ids=append(ids,u.ID)}}
+   lastNonce=snapshot.Nonce
+   if e:=client.IngressReady(ctx,snapshot.Nonce,ids);e!=nil{return e}
+  }
+  if afterApply!=nil{return afterApply(snapshot)}
   return nil
  }
  apply:=func(snapshot snellcfg.Snapshot)error{
   if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired")}
   next:=&model.NodeSpec{Protocol:"snell",ListenIP:"127.0.0.1",ServerPort:snapshot.Port,Version:snapshot.Version,
    SnellPreview:&model.SnellPreviewSpec{NodeID:snapshot.NodeID,DerivationKey:snapshot.DerivationKey,Mode:snapshot.Mode,EnableUDP:udp,QuotaReservation:client.IsQuotaReservationPreview()}}
+  if ingress!=nil{
+   next.ListenIP=ingress.ListenIP
+   next.SnellPreview.Ingress=&model.SnellIngressPreviewSpec{ListenIP:ingress.ListenIP,SourceIP:ingress.SourceIP,TargetPort:ingress.TargetPort}
+  }
   if spec!=nil&&!reflect.DeepEqual(spec,next){return errors.New("snell: preview config changed; restart required")}
   if beforeApply!=nil{if e:=beforeApply(&snapshot);e!=nil{return e}}
   if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired before apply")}
@@ -74,7 +103,7 @@ func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,i
   for _,u:=range prior{if !present[u.ID]{union=append(union,u)}}
   limits.UpdateUsers(union);speed.UpdateBuckets()
   if !s.IsRunning(){
-   if len(users)==0{if afterApply!=nil{return afterApply(snapshot)};return nil}
+   if len(users)==0{return applied(snapshot)}
    if e:=s.Start(next,users,kernel.TLSCert{});e!=nil{return e}
    spec=next
   }else{
@@ -82,8 +111,7 @@ func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,i
   }
   limits.UpdateUsers(effective);speed.UpdateBuckets()
   previous=users
-  if afterApply!=nil{return afterApply(snapshot)}
-  return nil
+  return applied(snapshot)
  }
  if finish==nil{defer s.Stop()}else{defer finish()}
  return client.RunLeaseWithHints(ctx,interval,apply,revoke,hints)

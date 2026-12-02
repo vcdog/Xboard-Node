@@ -32,6 +32,7 @@ type settings struct {
  Watch bool `json:"watch,omitempty"`
  Devices bool `json:"devices,omitempty"`
  EnableUDP bool `json:"enable_udp,omitempty"`
+ Ingress *snell.IngressConfig `json:"ingress_preview,omitempty"`
 }
 
 func absoluteClean(p string) bool {
@@ -82,6 +83,9 @@ func loadMode(path string,machine bool)(settings,*snell.ControlClient,error){
  if machine{
   if c.NodeID!=0||c.NativeMachineID<=0{return c,nil,errors.New("machine mode requires native_machine_id and no node_id")}
  }else if c.NodeID<=0||c.NativeMachineID!=0{return c,nil,errors.New("node mode requires node_id and no native_machine_id")}
+ if c.Ingress!=nil{
+  if machine||c.EnableUDP||c.Ingress.Validate()!=nil{return c,nil,errors.New("invalid single-node private ingress preview")}
+ }
  if c.RefreshSeconds==0{c.RefreshSeconds=10}
  if c.SampleMilliseconds==0{c.SampleMilliseconds=1000}
  if c.RefreshSeconds<2||c.RefreshSeconds>15||c.SampleMilliseconds<100||c.SampleMilliseconds>5000{
@@ -103,6 +107,7 @@ func loadMode(path string,machine bool)(settings,*snell.ControlClient,error){
  client,e:=snell.NewControlClientWithRoots(c.PanelURL,strings.TrimSpace(string(token)),c.ScopeID,c.NodeID,roots)
  if e!=nil{return c,nil,errors.New("invalid panel HTTPS or scoped credential configuration")}
  client=client.IsolatedBillingPreview()
+ if c.Ingress!=nil{client=client.IngressPreview(c.Ingress.ListenIP)}
  if c.Devices{client=client.NativeCompatibleDevicesPreview()}
  if c.Watch{client=client.WatchPreview()}
  return c,client,nil

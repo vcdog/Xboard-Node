@@ -17,6 +17,17 @@ import (
 // stops serving on reporting failure, and flushes on orderly shutdown.
 // No production CLI/dispatcher is registered.
 func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,udp bool)(retErr error){
+ return s.runM5Accounting(ctx,client,dir,refresh,sample,udp,nil)
+}
+
+// RunM6AccountingIngress is intentionally NOT a public generic proxy.
+// It reuses the durable compatible accounting path for a private TCP lab.
+func(s *SingBox) RunM6AccountingIngress(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,ingress snellcfg.IngressConfig)error{
+ if client==nil||ingress.Validate()!=nil||client.IngressIP()!=ingress.ListenIP||
+  !client.IsIsolationPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview(){return errors.New("snell: restricted ingress not authorized")}
+ return s.runM5Accounting(ctx,client,dir,refresh,sample,false,&ingress)
+}
+func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,udp bool,ingress *snellcfg.IngressConfig)(retErr error){
  if client==nil||s.IsRunning()||sample<100*time.Millisecond||sample>5*time.Second{return errors.New("snell: invalid local accounting runner")}
  if client.IsDeviceSyncPreview()&&(!client.IsIsolationPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview()){return errors.New("snell: devices require native-compatible isolated accounting")}
  reporter,err:=snellcfg.OpenAccountingReporter(client,dir);if err!=nil{return err}
@@ -214,7 +225,7 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  }
  // runM5Local invokes finish only after checking it owns a stopped box.
  // This caller already checked and owns this dedicated instance.
- err=s.runM5Local(runCtx,client,refresh,beforeApply,afterApply,finish,udp,refreshHint)
+ err=s.runM5Control(runCtx,client,refresh,beforeApply,afterApply,finish,udp,refreshHint,ingress)
  return errors.Join(retErr,err)
 }
 

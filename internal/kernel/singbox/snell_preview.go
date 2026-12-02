@@ -22,8 +22,17 @@ import (
 
 func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSKInbound, error) {
 	if n == nil || n.Protocol != "snell" || n.SnellPreview == nil ||
-		(n.ListenIP != "" && n.ListenIP != "127.0.0.1") || n.TLS != 0 || n.SnellPreview.ServerPSK != "" {
+		n.TLS != 0 || n.SnellPreview.ServerPSK != "" {
 		return snellcfg.PSKInbound{}, errors.New("snell: local loopback preview only")
+	}
+	if n.SnellPreview.Ingress==nil {
+		if n.ListenIP!=""&&n.ListenIP!="127.0.0.1"{return snellcfg.PSKInbound{},errors.New("snell: local loopback preview only")}
+	}else{
+		p:=n.SnellPreview.Ingress
+		if (snellcfg.IngressConfig{ListenIP:p.ListenIP,SourceIP:p.SourceIP,TargetPort:p.TargetPort}).Validate()!=nil||
+			n.ListenIP!=p.ListenIP||n.SnellPreview.EnableUDP||n.SnellPreview.QuotaReservation||p.TargetPort==n.ServerPort{
+			return snellcfg.PSKInbound{},errors.New("snell: invalid restricted private ingress")
+		}
 	}
 	list := make([]snellcfg.User, len(users))
 	for i,u := range users { list[i] = snellcfg.User{ID:int64(u.ID), UUID:u.UUID} }
@@ -32,6 +41,7 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 		DerivationKey:n.SnellPreview.DerivationKey, Mode:n.SnellPreview.Mode,
 	}, list)
 	if err!=nil{return snellcfg.PSKInbound{},err}
+	if n.SnellPreview.Ingress!=nil{in.Listen=n.SnellPreview.Ingress.ListenIP}
 	// Preserve real UID/UUID for independent PSK derivation, but use a
 	// distinct internal authenticated name per grant counter slot.
 	aliases:=map[string]string{}
@@ -64,6 +74,16 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 	cfg := M{"log":M{"level":"error"}, "inbounds":[]snellcfg.PSKInbound{in},
 		"outbounds":[]M{{"type":"direct","tag":"direct"}},
 		"route":M{"final":"direct"}}
+	if p:=n.SnellPreview.Ingress;p!=nil{
+		// Only the explicitly configured private source may reach a
+		// disposable local TCP echo target. No generic egress, DNS,
+		// UDP, public wildcard listener or routing override from panel.
+		cfg["route"]=M{"final":"direct","rules":[]M{
+			{"inbound":in.Tag,"network":"tcp","source_ip_cidr":p.SourceIP+"/32","ip_cidr":"127.0.0.1/32",
+				"port":p.TargetPort,"action":"route","outbound":"direct","override_address":"127.0.0.1","override_port":p.TargetPort},
+			{"inbound":in.Tag,"action":"reject"},
+		}}
+	}
 	data,err := json.Marshal(cfg)
 	if err != nil { return err }
 	ctx,cancel := context.WithCancel(context.Background())

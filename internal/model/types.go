@@ -57,6 +57,13 @@ type SnellPreviewSpec struct {
 	Mode string
 	EnableUDP bool `json:"-"` // explicit local M4 test gate
 	QuotaReservation bool `json:"-"` // local M5.3 isolated preview only
+	Ingress *SnellIngressPreviewSpec `json:"-"` // explicit private TCP fixture
+}
+
+type SnellIngressPreviewSpec struct {
+	ListenIP string
+	SourceIP string
+	TargetPort int
 }
 
 type OutboundConfig struct {
