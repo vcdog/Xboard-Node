@@ -87,3 +87,35 @@ func TestM5ReceiptLostACKAndOutbox(t *testing.T){
  if e=restarted.Acknowledge(a);e!=nil{t.Fatal(e)}
  if _,e=restarted.Load();!os.IsNotExist(e){t.Fatal("pending report not cleared")}
 }
+
+func TestM53DrainContract(t *testing.T){
+ grant:=strings.Repeat("b",64);id:=strings.Repeat("c",32)
+ var mode atomic.Int32
+ c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  switch r.URL.Path{
+  case "/api/v2/server/snell/native/snapshot":
+   var req struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;ResetDrain bool `json:"reset_drain"`}
+   _=json.NewDecoder(r.Body).Decode(&req)
+   if !req.ResetDrain{t.Error("missing reset drain negotiation")}
+   targets:=[]DrainTarget{{RequestID:id,UserID:1,GrantID:grant,Revision:3}}
+   snap:=Snapshot{ScopeID:1,NodeID:11,Nonce:req.Nonce,LeaseSeconds:10,Version:6,Mode:"default",Port:42302,DerivationKey:strings.Repeat("ab",32),Users:[]SnapshotUser{},DrainTargets:&targets}
+   switch mode.Load(){case 1:snap.DrainTargets=nil;case 2:snap.Users=[]SnapshotUser{{ID:1,UUID:"aaaaaaaa-1111-2222-3333-444444444444",GrantID:grant}};case 3:targets=append(targets,targets[0])}
+   _=json.NewEncoder(w).Encode(snap)
+  case "/api/v2/server/snell/native/drain/ack":
+   var req struct{NodeID int64 `json:"node_id"`;RequestID string `json:"request_id"`;GrantID string `json:"grant_id"`;Revision int64 `json:"revision"`}
+   _=json.NewDecoder(r.Body).Decode(&req)
+   if req.NodeID!=11||req.RequestID!=id||req.GrantID!=grant||req.Revision!=3{t.Error("incorrect ACK request")}
+   revision:=req.Revision;if mode.Load()==4{revision++}
+   _=json.NewEncoder(w).Encode(map[string]any{"request_id":id,"grant_id":grant,"revision":revision,"acked":true})
+  default:w.WriteHeader(404)
+  }
+ }))
+ ctx:=context.Background();c=c.ResetDrainPreview()
+ s,e:=c.Fetch(ctx);if e!=nil||s.DrainTargets==nil||len(*s.DrainTargets)!=1{t.Fatal("valid drain snapshot",e)}
+ target:=(*s.DrainTargets)[0]
+ if e=c.AcknowledgeResetDrain(ctx,target);e!=nil{t.Fatal(e)}
+ for _,m:=range []int32{1,2,3}{mode.Store(m);if _,e=c.Fetch(ctx);e==nil{t.Fatal("invalid drain snapshot accepted",m)}}
+ mode.Store(4);if c.AcknowledgeResetDrain(ctx,target)==nil{t.Fatal("changed ACK revision accepted")}
+ legacy:=c.IsolatedBillingPreview();legacy.resetDrain=false
+ if legacy.AcknowledgeResetDrain(ctx,target)==nil{t.Fatal("ungated ACK accepted")}
+}

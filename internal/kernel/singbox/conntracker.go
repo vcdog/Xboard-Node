@@ -33,6 +33,8 @@ var ipPool = sync.Pool{
 type userStats struct {
 	upload   atomic.Int64
 	download atomic.Int64
+	// Only used by Snell payload wrappers; ordinary protocols unchanged.
+	snellIO snellIOGate
 
 	mu        sync.RWMutex   // RWMutex for concurrent reads
 	ips       map[string]int // sourceIP → refcount (number of active conns from that IP)

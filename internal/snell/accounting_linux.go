@@ -46,6 +46,9 @@ type AccountingReporter struct{
  state accountingState
  poisoned bool
  begun bool
+ // Existing state may have uncheckpointed usage from a previous process.
+ // No automatic drain ACK is permitted after reopening until recovery is proven.
+ fresh bool
 }
 
 func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporter,error){
@@ -59,7 +62,7 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
  a:=&AccountingReporter{client:client,dir:dir,lock:lock}
  a.state=accountingState{Origin:client.origin,ScopeID:client.scopeID,NodeID:client.nodeID,Billing:client.billing,Totals:map[int64][2]int64{}}
  info,e:=os.Lstat(a.path())
- if os.IsNotExist(e){return a,nil}
+ if os.IsNotExist(e){a.fresh=true;return a,nil}
  if e!=nil||!info.Mode().IsRegular()||info.Mode().Perm()&0077!=0||info.Size()>maxAccountingState{a.Close();return nil,errors.New("snell: invalid accounting state file")}
  raw,e:=os.ReadFile(a.path());if e!=nil{a.Close();return nil,e}
  if e=json.Unmarshal(raw,&a.state);e!=nil{a.Close();return nil,errors.New("snell: malformed accounting state")}
@@ -248,4 +251,14 @@ func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]stri
  }
  next.Totals=current
  return a.save(next)
+}
+
+// A fresh local accounting directory is an explicit UAT prerequisite for
+// automatic reset ACK. Prior crash/clean-shutdown proof is not implemented;
+// opening existing state keeps settlement available but refuses confirmation.
+func(a *AccountingReporter) CanConfirmResetDrain(uid int64,grant string)bool{
+ a.mu.Lock();defer a.mu.Unlock()
+ if !a.client.resetDrain||!a.fresh||!a.begun||a.poisoned||a.lock==nil||a.state.Blocked[grant]!=uid{return false}
+ for _,r:=range a.state.Pending{if r.Grants[uid]==grant{return false}}
+ return true
 }

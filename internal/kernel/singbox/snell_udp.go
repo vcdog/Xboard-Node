@@ -46,6 +46,8 @@ func waitSnellPacket(ctx context.Context, limiter *rate.Limiter, n int) error {
 
 func (c *snellCountedPacket) ReadPacket(b *buf.Buffer) (singM.Socksaddr,error) {
 	if err:=c.ctx.Err();err!=nil{return singM.Socksaddr{},err}
+	if !c.us.snellIO.enter(){return singM.Socksaddr{},context.Canceled}
+	defer c.us.snellIO.leave()
 	start:=b.Len()
 	dest,err:=c.PacketConn.ReadPacket(b)
 	if err!=nil{return dest,err}
@@ -58,6 +60,8 @@ func (c *snellCountedPacket) ReadPacket(b *buf.Buffer) (singM.Socksaddr,error) {
 }
 
 func (c *snellCountedPacket) WritePacket(b *buf.Buffer,dest singM.Socksaddr) error {
+	if !c.us.snellIO.enter(){b.Release();return context.Canceled}
+	defer c.us.snellIO.leave()
 	n:=b.Len()
 	if err:=waitSnellPacket(c.ctx,c.limiter,n);err!=nil{b.Release();return err}
 	// Preserve required front/rear headroom without exposing the upstream.

@@ -26,13 +26,25 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  grants:=map[int64]string{}
  bindings:=map[int]snellcfg.AccountingBinding{}
  slots:=map[string]int{}
- var grantMu sync.Mutex
+ var grantMu,captureMu,readyMu sync.Mutex
+ ready:=[]snellcfg.DrainTarget{}
  beforeApply:=func(snapshot *snellcfg.Snapshot)error{
   if !client.IsBillingPreview(){return nil}
   grantMu.Lock();defer grantMu.Unlock()
+  if client.IsResetDrainPreview(){
+   ct:=s.connTrackerSafe()
+   for _,t:=range *snapshot.DrainTargets{
+    slot,known:=slots[t.GrantID]
+    if !known{continue} // no assertion about an unobserved/prior grant
+    if bindings[slot].UserID!=t.UserID{return errors.New("snell: drain grant binding mismatch")}
+    if e:=reporter.BlockGrant(t.UserID,t.GrantID);e!=nil{return e}
+    if ct!=nil{ct.sealSnellSlot(slot)}
+   }
+  }
   return filterM53Snapshot(snapshot,grants,bindings,slots,client.IsIsolationPreview(),reporter)
  }
  capture:=func(ct *ConnTracker,final bool)error{
+  captureMu.Lock();defer captureMu.Unlock()
   if ct==nil{return nil}
   totals,_,_:=ct.GetUserTraffic()
   grantMu.Lock()
@@ -47,6 +59,26 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  // Failure of either worker stops authorization and retains staged reports.
  done:=make(chan error,2)
  wake:=make(chan struct{},1)
+ afterApply:=func(snapshot snellcfg.Snapshot)error{
+  if !client.IsResetDrainPreview(){return nil}
+  candidates:=[]snellcfg.DrainTarget{}
+  ct:=s.connTrackerSafe()
+  if ct!=nil{
+   grantMu.Lock()
+   for _,t:=range *snapshot.DrainTargets{
+    if slot,ok:=slots[t.GrantID];ok&&!t.Acked&&!t.Conflicted&&bindings[slot].UserID==t.UserID&&ct.snellSlotQuiescent(slot){
+     candidates=append(candidates,t)
+    }
+   }
+   grantMu.Unlock()
+  }
+  // Counters of sealed slots cannot change after quiescence. Serialize
+  // this sample with the periodic sampler to avoid cumulative regression.
+  if len(candidates)>0{if e:=capture(ct,false);e!=nil{return e}}
+  readyMu.Lock();ready=candidates;readyMu.Unlock()
+  if len(candidates)>0{select{case wake<-struct{}{}:default:}}
+  return nil
+ }
  go func(){
   ticker:=time.NewTicker(sample);defer ticker.Stop()
   for{
@@ -67,6 +99,17 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
      if runCtx.Err()!=nil{done<-nil}else{done<-e;cancel()}
      return
     }
+    if client.IsResetDrainPreview(){
+     readyMu.Lock();targets:=append([]snellcfg.DrainTarget(nil),ready...);readyMu.Unlock()
+     for _,t:=range targets{
+      if runCtx.Err()!=nil{break}
+      if reporter.CanConfirmResetDrain(t.UserID,t.GrantID){
+       // A final report may have advanced the panel revision. An ACK
+       // rejection is safe; retry only with a newly applied snapshot.
+       _=client.AcknowledgeResetDrain(runCtx,t)
+      }
+     }
+    }
    }
   }
  }()
@@ -81,7 +124,7 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  }
  // runM5Local invokes finish only after checking it owns a stopped box.
  // This caller already checked and owns this dedicated instance.
- err=s.runM5Local(runCtx,client,refresh,beforeApply,finish,udp)
+ err=s.runM5Local(runCtx,client,refresh,beforeApply,afterApply,finish,udp)
  return errors.Join(retErr,err)
 }
 

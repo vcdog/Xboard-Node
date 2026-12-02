@@ -26,6 +26,7 @@ type ControlClient struct {
  http *http.Client
  billing bool
  isolate bool
+ resetDrain bool
 }
 
 type SnapshotUser struct {
@@ -47,6 +48,7 @@ type Snapshot struct {
  Port int `json:"port"`
  DerivationKey string `json:"derivation_key"`
  Users []SnapshotUser `json:"users"`
+ DrainTargets *[]DrainTarget `json:"drain_targets,omitempty"`
  Deadline time.Time `json:"-"`
 }
 
@@ -79,6 +81,8 @@ func(c *ControlClient) IsBillingPreview()bool{return c.billing}
 // explicitly enable the corresponding contract. It is not a production mode.
 func(c *ControlClient) IsolatedBillingPreview()*ControlClient{next:=*c;next.billing=true;next.isolate=true;return &next}
 func(c *ControlClient) IsIsolationPreview()bool{return c.isolate}
+func(c *ControlClient) ResetDrainPreview()*ControlClient{next:=*c;next.billing=true;next.isolate=true;next.resetDrain=true;return &next}
+func(c *ControlClient) IsResetDrainPreview()bool{return c.resetDrain}
 
 func randomID()(string,error){var b [16]byte;_,e:=rand.Read(b[:]);return hex.EncodeToString(b[:]),e}
 
@@ -107,7 +111,7 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
  start:=time.Now()
  nonce,e:=randomID();if e!=nil{return Snapshot{},e}
  var s Snapshot
- if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`}{c.nodeID,nonce,c.billing},&s);e!=nil{return Snapshot{},e}
+ if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`;ResetDrain bool `json:"reset_drain,omitempty"`}{c.nodeID,nonce,c.billing,c.resetDrain},&s);e!=nil{return Snapshot{},e}
  if s.ScopeID!=c.scopeID||s.NodeID!=c.nodeID||s.Nonce!=nonce||s.LeaseSeconds<1||s.LeaseSeconds>60||s.Users==nil||len(s.Users)>MaxPSKPreviewUsers||
   s.Port<1024||s.Port>65535||!derivationKeyPattern.MatchString(s.DerivationKey)||(s.Version!=5&&s.Version!=6)||
   (s.Mode!="default"&&s.Mode!="unshaped")||(s.Version==5&&s.Mode!="default"){
@@ -121,6 +125,7 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
   if c.billing {if !controlTokenPattern.MatchString(u.GrantID){return Snapshot{},errors.New("snell: missing billing grant")}}else if u.GrantID!=""{return Snapshot{},errors.New("snell: unexpected billing grant")}
   ids[u.ID],uuids[u.UUID]=true,true
  }
+ if e=validateDrainSnapshot(s,c.resetDrain);e!=nil{return Snapshot{},e}
  // Relative monotonic deadline from request START, not receive time.
  s.Deadline=start.Add(time.Duration(s.LeaseSeconds)*time.Second)
  if !time.Now().Before(s.Deadline){return Snapshot{},errors.New("snell: expired snapshot")}

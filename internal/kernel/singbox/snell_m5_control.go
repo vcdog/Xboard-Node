@@ -19,10 +19,10 @@ import (
 // the initial node config immutable for this process.
 func(s *SingBox) RunM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration)error{
  if client!=nil&&client.IsBillingPreview(){return errors.New("snell: billing requires durable accounting runner")}
- return s.runM5Local(ctx,client,interval,nil,nil,false)
+ return s.runM5Local(ctx,client,interval,nil,nil,nil,false)
 }
 
-func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,finish func(),udp bool)error{
+func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,afterApply func(snellcfg.Snapshot)error,finish func(),udp bool)error{
  if client==nil||s.IsRunning(){return errors.New("snell: fresh local preview required")}
  limits:=limiter.New()
  speed:=limiter.NewSpeedTracker(limits)
@@ -74,7 +74,7 @@ func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,i
   for _,u:=range prior{if !present[u.ID]{union=append(union,u)}}
   limits.UpdateUsers(union);speed.UpdateBuckets()
   if !s.IsRunning(){
-   if len(users)==0{return nil}
+   if len(users)==0{if afterApply!=nil{return afterApply(snapshot)};return nil}
    if e:=s.Start(next,users,kernel.TLSCert{});e!=nil{return e}
    spec=next
   }else{
@@ -82,6 +82,7 @@ func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,i
   }
   limits.UpdateUsers(effective);speed.UpdateBuckets()
   previous=users
+  if afterApply!=nil{return afterApply(snapshot)}
   return nil
  }
  if finish==nil{defer s.Stop()}else{defer finish()}

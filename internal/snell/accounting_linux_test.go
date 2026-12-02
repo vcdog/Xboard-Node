@@ -228,3 +228,26 @@ func TestM53EpochCountersKeepDistinctGrants(t *testing.T){
  defer b.Close()
  if len(b.state.Pending)!=4||b.state.Pending[2].Grants[9]!=g1||b.state.Pending[3].Grants[9]!=g3{t.Fatal("epoch evidence lost on restart")}
 }
+
+func TestM53ResetDrainProofFailsClosedAfterReopen(t *testing.T){
+ c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  var req struct{TrafficReport;Isolate bool `json:"isolate"`}
+  _=json.NewDecoder(r.Body).Decode(&req)
+  digest,e:=ReceiptDigest(req.TrafficReport);if e!=nil{t.Error(e);w.WriteHeader(400);return}
+  _=json.NewEncoder(w).Encode(Receipt{NodeID:req.NodeID,ReportID:req.ReportID,Digest:digest,Status:"recorded",Charged:true})
+ }))
+ c=c.ResetDrainPreview();dir:=t.TempDir();if e:=os.Chmod(dir,0700);e!=nil{t.Fatal(e)}
+ a,e:=OpenAccountingReporter(c,dir);if e!=nil{t.Fatal(e)}
+ defer a.Close();ctx:=context.Background();if e=a.Begin(ctx);e!=nil{t.Fatal(e)}
+ g:=strings.Repeat("b",64)
+ if a.CanConfirmResetDrain(1,g){t.Fatal("unblocked grant confirmed")}
+ if e=a.BlockGrant(1,g);e!=nil{t.Fatal(e)}
+ if e=a.CaptureEpochs(map[int][2]int64{1:{4,5}},map[int]AccountingBinding{1:{UserID:1,GrantID:g}},false);e!=nil{t.Fatal(e)}
+ if a.CanConfirmResetDrain(1,g){t.Fatal("pending traffic confirmed")}
+ if e=a.Drain(ctx);e!=nil{t.Fatal(e)}
+ if !a.CanConfirmResetDrain(1,g){t.Fatal("settled fresh blocked grant not ready")}
+ if e=a.Close();e!=nil{t.Fatal(e)}
+ b,e:=OpenAccountingReporter(c,dir);if e!=nil{t.Fatal(e)}
+ defer b.Close();if e=b.Begin(ctx);e!=nil{t.Fatal(e)}
+ if b.CanConfirmResetDrain(1,g){t.Fatal("previous process uncheckpointed usage incorrectly treated as proven")}
+}
