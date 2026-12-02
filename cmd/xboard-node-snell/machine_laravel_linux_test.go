@@ -91,7 +91,7 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  }
  admin:="/xse-ci-admin"
  product:=admin+"/snell/product"
- machineReply:=call("/server/machine/save",fixture.AdminToken,map[string]any{"name":"M6.9 16-node supervisor CI"},200)
+ machineReply:=call(admin+"/server/machine/save",fixture.AdminToken,map[string]any{"name":"M6.9 16-node supervisor CI"},200)
  machineData,ok:=machineReply["data"].(map[string]any);if !ok{t.Fatal("native Machine create response missing")}
  machine,ok:=machineData["id"].(float64);if !ok||machine<1{t.Fatal("native Machine ID missing")}
  scope:=call(product+"/scope/create",fixture.AdminToken,map[string]any{
@@ -210,13 +210,13 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  if e!=nil||len(inventory)!=nodeCount{t.Fatal("node re-admission inventory",len(inventory),e)}
  // Native Machine disable must revoke all child listeners; re-enable must
  // restore the same authorized node set without losing per-node ledgers.
- call("/server/machine/save",fixture.AdminToken,map[string]any{
+ call(admin+"/server/machine/save",fixture.AdminToken,map[string]any{
   "id":int64(machine),"name":"M6.9 16-node supervisor CI","is_active":false,
  },200)
  for _,id:=range ids{waitPort(ports[id],false)}
  inventory,e=machineClient.MachineInventory(ctx,int64(machine))
  if e!=nil||len(inventory)!=0{t.Fatal("disabled Machine retained admission",inventory,e)}
- call("/server/machine/save",fixture.AdminToken,map[string]any{
+ call(admin+"/server/machine/save",fixture.AdminToken,map[string]any{
   "id":int64(machine),"name":"M6.9 16-node supervisor CI","is_active":true,
  },200)
  for _,id:=range ids{waitPort(ports[id],true)}
