@@ -62,19 +62,29 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  afterApply:=func(snapshot snellcfg.Snapshot)error{
   if !client.IsResetDrainPreview(){return nil}
   candidates:=[]snellcfg.DrainTarget{}
+  newlySealed:=[]snellcfg.DrainTarget{}
   ct:=s.connTrackerSafe()
-  if ct!=nil{
-   grantMu.Lock()
-   for _,t:=range *snapshot.DrainTargets{
-    if slot,ok:=slots[t.GrantID];ok&&!t.Acked&&!t.Conflicted&&bindings[slot].UserID==t.UserID&&ct.snellSlotQuiescent(slot){
-     candidates=append(candidates,t)
-    }
+  grantMu.Lock()
+  for _,t:=range *snapshot.DrainTargets{
+   if t.Acked||t.Conflicted{continue}
+   if reporter.HasResetDrainProof(t.UserID,t.GrantID){candidates=append(candidates,t);continue}
+   if slot,ok:=slots[t.GrantID];ok&&ct!=nil&&bindings[slot].UserID==t.UserID&&ct.snellSlotQuiescent(slot){
+    newlySealed=append(newlySealed,t)
    }
-   grantMu.Unlock()
   }
-  // Counters of sealed slots cannot change after quiescence. Serialize
-  // this sample with the periodic sampler to avoid cumulative regression.
-  if len(candidates)>0{if e:=capture(ct,false);e!=nil{return e}}
+  grantMu.Unlock()
+  // A captured, sealed slot cannot acquire new bytes. Persist its proof
+  // before enqueueing ACK; the reporter will drain pending reports first.
+  if len(newlySealed)>0{
+   if e:=capture(ct,false);e!=nil{return e}
+   for _,t:=range newlySealed{
+    // Reopened, unproven accounting state remains available for reports
+    // but must never be upgraded to a proof merely by observing new bytes.
+    if !reporter.ResetDrainProofWritable(){continue}
+    if e:=reporter.RecordResetDrainProof(t.UserID,t.GrantID);e!=nil{return e}
+    candidates=append(candidates,t)
+   }
+  }
   readyMu.Lock();ready=candidates;readyMu.Unlock()
   if len(candidates)>0{select{case wake<-struct{}{}:default:}}
   return nil

@@ -229,7 +229,7 @@ func TestM53EpochCountersKeepDistinctGrants(t *testing.T){
  if len(b.state.Pending)!=4||b.state.Pending[2].Grants[9]!=g1||b.state.Pending[3].Grants[9]!=g3{t.Fatal("epoch evidence lost on restart")}
 }
 
-func TestM53ResetDrainProofFailsClosedAfterReopen(t *testing.T){
+func TestM53ResetDrainProofRecoveryAndUnknownGrantFailsClosed(t *testing.T){
  c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   var req struct{TrafficReport;Isolate bool `json:"isolate"`}
   _=json.NewDecoder(r.Body).Decode(&req)
@@ -244,10 +244,17 @@ func TestM53ResetDrainProofFailsClosedAfterReopen(t *testing.T){
  if e=a.BlockGrant(1,g);e!=nil{t.Fatal(e)}
  if e=a.CaptureEpochs(map[int][2]int64{1:{4,5}},map[int]AccountingBinding{1:{UserID:1,GrantID:g}},false);e!=nil{t.Fatal(e)}
  if a.CanConfirmResetDrain(1,g){t.Fatal("pending traffic confirmed")}
- if e=a.Drain(ctx);e!=nil{t.Fatal(e)}
- if !a.CanConfirmResetDrain(1,g){t.Fatal("settled fresh blocked grant not ready")}
+ if e=a.RecordResetDrainProof(1,g);e!=nil{t.Fatal(e)}
+ if a.CanConfirmResetDrain(1,g){t.Fatal("proof with pending report confirmed")}
+ unknown:=strings.Repeat("c",64)
+ if e=a.BlockGrant(2,unknown);e!=nil{t.Fatal(e)}
  if e=a.Close();e!=nil{t.Fatal(e)}
  b,e:=OpenAccountingReporter(c,dir);if e!=nil{t.Fatal(e)}
- defer b.Close();if e=b.Begin(ctx);e!=nil{t.Fatal(e)}
- if b.CanConfirmResetDrain(1,g){t.Fatal("previous process uncheckpointed usage incorrectly treated as proven")}
+ defer b.Close()
+ if e=b.Begin(ctx);e!=nil{t.Fatal(e)}
+ if !b.HasResetDrainProof(1,g)||!b.CanConfirmResetDrain(1,g){t.Fatal("persisted proof did not recover after pending settlement")}
+ if b.CanConfirmResetDrain(2,unknown)||b.CanConfirmResetDrain(2,g){t.Fatal("unproven or wrong user confirmed")}
+ if e=b.RecordResetDrainProof(2,unknown);e==nil{t.Fatal("previous process uncheckpointed usage incorrectly treated as proven")}
+ if e=b.Close();e!=nil{t.Fatal(e)}
+ if bad,e:=OpenAccountingReporter(c.IsolatedBillingPreview(),dir);e==nil{bad.Close();t.Fatal("proof state downgrade accepted")}
 }

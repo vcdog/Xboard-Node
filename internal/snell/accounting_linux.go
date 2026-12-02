@@ -31,6 +31,9 @@ type accountingState struct{
  Totals map[int64][2]int64 `json:"totals"`
  Pending []TrafficReport `json:"pending"`
  Blocked map[string]int64 `json:"blocked_grants,omitempty"`
+ // A proof records a permanently sealed, durably captured grant. It is
+ // not a claim that the entire previous process shut down cleanly.
+ DrainProofs map[string]int64 `json:"drain_proofs,omitempty"`
 }
 
 // AccountingReporter owns one private state directory and one tracker
@@ -47,7 +50,7 @@ type AccountingReporter struct{
  poisoned bool
  begun bool
  // Existing state may have uncheckpointed usage from a previous process.
- // No automatic drain ACK is permitted after reopening until recovery is proven.
+ // Only durable grant-specific drain proofs can survive reopening.
  fresh bool
 }
 
@@ -73,6 +76,10 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
  for id,v:=range st.Totals{if id<=0||v[0]<0||v[1]<0{a.Close();return nil,errors.New("snell: invalid persisted totals")}}
  if len(st.Blocked)>maxBlockedGrants||(!client.isolate&&len(st.Blocked)>0){a.Close();return nil,errors.New("snell: isolated state requires isolation mode")}
  for grant,uid:=range st.Blocked{if !controlTokenPattern.MatchString(grant)||uid<=0{a.Close();return nil,errors.New("snell: invalid blocked grant")}}
+ if len(st.DrainProofs)>maxBlockedGrants||(!client.resetDrain&&len(st.DrainProofs)>0){a.Close();return nil,errors.New("snell: drain proof state requires reset drain mode")}
+ for grant,uid:=range st.DrainProofs{
+  if uid<=0||!controlTokenPattern.MatchString(grant)||st.Blocked[grant]!=uid{a.Close();return nil,errors.New("snell: invalid persisted drain proof")}
+ }
  ids:=map[string]bool{}
  for _,r:=range st.Pending{
   if _,e=reportDigest(r);e!=nil||r.NodeID!=client.nodeID||(r.Grants!=nil)!=client.billing||ids[r.ReportID]{a.Close();return nil,errors.New("snell: invalid persisted report")}
@@ -253,12 +260,33 @@ func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]stri
  return a.save(next)
 }
 
-// A fresh local accounting directory is an explicit UAT prerequisite for
-// automatic reset ACK. Prior crash/clean-shutdown proof is not implemented;
-// opening existing state keeps settlement available but refuses confirmation.
+// RecordResetDrainProof is called only after the runtime permanently seals
+// the grant, removes its ACL, waits for every in-flight operation, and
+// successfully captures the final counters. Pending reports may still exist.
+// Persist before sending ACK so a restart after this point can retry safely.
+func(a *AccountingReporter) RecordResetDrainProof(uid int64,grant string)error{
+ a.mu.Lock();defer a.mu.Unlock()
+ if !a.client.resetDrain||!a.begun||a.poisoned||a.lock==nil||uid<=0||a.state.Blocked[grant]!=uid{
+  return errors.New("snell: drain proof writer unavailable")
+ }
+ if a.state.DrainProofs[grant]==uid{return nil}
+ if !a.fresh{return errors.New("snell: prior process traffic has no proven final checkpoint")}
+ next:=a.state;next.DrainProofs=copyBlocked(a.state.DrainProofs)
+ if err:=addBlocked(next.DrainProofs,uid,grant);err!=nil{return err}
+ return a.save(next)
+}
+func(a *AccountingReporter) HasResetDrainProof(uid int64,grant string)bool{
+ a.mu.Lock();defer a.mu.Unlock()
+ return a.client.resetDrain&&a.begun&&!a.poisoned&&a.lock!=nil&&uid>0&&a.state.Blocked[grant]==uid&&a.state.DrainProofs[grant]==uid
+}
 func(a *AccountingReporter) CanConfirmResetDrain(uid int64,grant string)bool{
  a.mu.Lock();defer a.mu.Unlock()
- if !a.client.resetDrain||!a.fresh||!a.begun||a.poisoned||a.lock==nil||a.state.Blocked[grant]!=uid{return false}
+ if !a.client.resetDrain||!a.begun||a.poisoned||a.lock==nil||uid<=0||a.state.Blocked[grant]!=uid||a.state.DrainProofs[grant]!=uid{return false}
  for _,r:=range a.state.Pending{if r.Grants[uid]==grant{return false}}
  return true
+}
+
+func(a *AccountingReporter) ResetDrainProofWritable()bool{
+ a.mu.Lock();defer a.mu.Unlock()
+ return a.client.resetDrain&&a.fresh&&a.begun&&!a.poisoned&&a.lock!=nil
 }
