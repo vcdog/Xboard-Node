@@ -27,6 +27,7 @@ type ControlClient struct {
  billing bool
  isolate bool
  resetDrain bool
+ quotaReservation bool
 }
 
 type SnapshotUser struct {
@@ -84,6 +85,10 @@ func(c *ControlClient) IsIsolationPreview()bool{return c.isolate}
 func(c *ControlClient) ResetDrainPreview()*ControlClient{next:=*c;next.billing=true;next.isolate=true;next.resetDrain=true;return &next}
 func(c *ControlClient) IsResetDrainPreview()bool{return c.resetDrain}
 
+// Local reservation ledger opt-in. HTTP/runtime activation is deliberately
+// unavailable until the payload gate is integrated and accepted.
+func(c *ControlClient) QuotaReservationPreview()*ControlClient{next:=*c.ResetDrainPreview();next.quotaReservation=true;return &next}
+
 func randomID()(string,error){var b [16]byte;_,e:=rand.Read(b[:]);return hex.EncodeToString(b[:]),e}
 
 func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
@@ -108,6 +113,7 @@ func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
 }
 
 func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
+ if c.quotaReservation{return Snapshot{},errors.New("snell: quota reservation runtime not enabled")}
  start:=time.Now()
  nonce,e:=randomID();if e!=nil{return Snapshot{},e}
  var s Snapshot

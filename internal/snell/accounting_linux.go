@@ -34,6 +34,7 @@ type accountingState struct{
  // A proof records a permanently sealed, durably captured grant. It is
  // not a claim that the entire previous process shut down cleanly.
  DrainProofs map[string]int64 `json:"drain_proofs,omitempty"`
+ QuotaAdmissions map[string]quotaAdmission `json:"quota_admissions,omitempty"`
 }
 
 // AccountingReporter owns one private state directory and one tracker
@@ -79,6 +80,14 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
  if len(st.DrainProofs)>maxBlockedGrants||(!client.resetDrain&&len(st.DrainProofs)>0){a.Close();return nil,errors.New("snell: drain proof state requires reset drain mode")}
  for grant,uid:=range st.DrainProofs{
   if uid<=0||!controlTokenPattern.MatchString(grant)||st.Blocked[grant]!=uid{a.Close();return nil,errors.New("snell: invalid persisted drain proof")}
+ }
+ if len(st.QuotaAdmissions)>maxBlockedGrants||(!client.quotaReservation&&len(st.QuotaAdmissions)>0){
+  a.Close();return nil,errors.New("snell: quota admission state requires reservation mode")
+ }
+ for grant,admission:=range st.QuotaAdmissions{
+  if !controlTokenPattern.MatchString(grant)||admission.UserID<=0||admission.RawLimit<=0||!reportIDPattern.MatchString(admission.Generation){
+   a.Close();return nil,errors.New("snell: invalid persisted quota admission")
+  }
  }
  ids:=map[string]bool{}
  for _,r:=range st.Pending{
