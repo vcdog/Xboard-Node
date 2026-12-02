@@ -46,20 +46,32 @@ func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,i
   if beforeApply!=nil{if e:=beforeApply(&snapshot);e!=nil{return e}}
   if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired before apply")}
   users:=make([]model.UserSpec,0,len(snapshot.Users))
-  for _,u:=range snapshot.Users{users=append(users,model.UserSpec{ID:int(u.ID),UUID:u.UUID,SpeedLimit:u.SpeedLimit,DeviceLimit:u.DeviceLimit})}
+  for _,u:=range snapshot.Users{users=append(users,model.UserSpec{ID:int(u.ID),UUID:u.UUID,SpeedLimit:u.SpeedLimit,DeviceLimit:u.DeviceLimit,SnellAuthName:u.AuthName,SnellAccountingSlot:u.AccountingSlot})}
   // Existing connections cache limiters. Conservatively revoke all on
   // a limit change to avoid retaining old limits; normal add/remove is hot.
   old:=map[int]model.UserSpec{}
   for _,u:=range previous{old[u.ID]=u}
+  changed:=map[int]bool{}
   for _,u:=range users{
    if p,ok:=old[u.ID];ok&&(p.SpeedLimit!=u.SpeedLimit||p.DeviceLimit!=u.DeviceLimit){
-    if e:=revoke();e!=nil{return e};break
+    if !client.IsIsolationPreview(){if e:=revoke();e!=nil{return e};break}
+    // A new slot has a distinct authenticated name and will revoke the
+    // previous transport in the core update. Same-slot limit changes
+    // remove just that user's existing transports before re-admission.
+    if p.SnellAccountingSlot==u.SnellAccountingSlot{changed[u.ID]=true}
    }
   }
-  // Keep old limiter entries until corresponding credentials are revoked.
-  union:=append([]model.UserSpec(nil),users...)
-  present:=map[int]bool{};for _,u:=range users{present[u.ID]=true}
-  for _,u:=range previous{if !present[u.ID]{union=append(union,u)}}
+  if len(changed)>0&&s.IsRunning(){
+   kept:=make([]model.UserSpec,0,len(previous))
+   for _,u:=range previous{if !changed[u.ID]{kept=append(kept,u)}}
+   if _,_,e:=s.UpdateUsers(kept);e!=nil{return e}
+   previous=kept;limits.UpdateUsers(snellLimitUsers(kept));speed.UpdateBuckets()
+  }
+  // Keep old limiter aliases until corresponding credentials are revoked.
+  effective,prior:=snellLimitUsers(users),snellLimitUsers(previous)
+  union:=append([]model.UserSpec(nil),effective...)
+  present:=map[int]bool{};for _,u:=range effective{present[u.ID]=true}
+  for _,u:=range prior{if !present[u.ID]{union=append(union,u)}}
   limits.UpdateUsers(union);speed.UpdateBuckets()
   if !s.IsRunning(){
    if len(users)==0{return nil}
@@ -68,10 +80,16 @@ func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,i
   }else{
    if _,_,e:=s.UpdateUsers(users);e!=nil{return e}
   }
-  limits.UpdateUsers(users);speed.UpdateBuckets()
+  limits.UpdateUsers(effective);speed.UpdateBuckets()
   previous=users
   return nil
  }
  if finish==nil{defer s.Stop()}else{defer finish()}
  return client.RunLease(ctx,interval,apply,revoke)
+}
+
+func snellLimitUsers(users []model.UserSpec)[]model.UserSpec{
+ out:=append([]model.UserSpec(nil),users...)
+ for i:=range out{if out[i].SnellAccountingSlot>0{out[i].ID=out[i].SnellAccountingSlot;out[i].UUID=out[i].SnellAuthName}}
+ return out
 }

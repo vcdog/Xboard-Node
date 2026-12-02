@@ -93,6 +93,9 @@ type UserSpec struct {
 	UUID        string
 	SpeedLimit  int
 	DeviceLimit int
+	// Internal Snell billing identity; never a public credential or panel user ID.
+	SnellAuthName string
+	SnellAccountingSlot int
 }
 
 func (n *NodeSpec) GetProxyProtocol() bool {

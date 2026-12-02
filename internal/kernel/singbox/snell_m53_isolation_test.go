@@ -34,17 +34,20 @@ func TestSnellPreviewM53IsolatedUserContinuesOtherTCP(t *testing.T){
  grants:=map[int64]string{1:strings.Repeat("b",64),2:strings.Repeat("c",64)}
  var mu sync.Mutex
  stored:=map[string]snellcfg.Receipt{}
- var totalB,stagedA [2]int64
+ var totalB,stagedA,chargedNewA [2]int64
+ newGrantA:=strings.Repeat("d",64)
+ currentGrantA:=grants[1]
  server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Header.Get("Authorization")!="Bearer "+token{w.WriteHeader(403);return}
   switch r.URL.Path{
   case "/api/v2/server/snell/native/snapshot":
    var req struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing"`}
    if e:=json.NewDecoder(r.Body).Decode(&req);e!=nil||req.NodeID!=60||!req.Billing{t.Error("invalid snapshot");w.WriteHeader(400);return}
-   // Deliberately continue advertising the stale grant: local durable
-   // isolation must win until a safe generation transition.
+   // Continue advertising the stale grant until the fixture explicitly
+   // advances A's period. The local blocked grant must win meanwhile.
+   mu.Lock();ga:=currentGrantA;mu.Unlock()
    _=json.NewEncoder(w).Encode(snellcfg.Snapshot{ScopeID:7,NodeID:60,Nonce:req.Nonce,LeaseSeconds:10,Version:6,Mode:"default",Port:port,DerivationKey:secret,
-    Users:[]snellcfg.SnapshotUser{{ID:1,UUID:uuids[1],GrantID:grants[1]},{ID:2,UUID:uuids[2],GrantID:grants[2]}}})
+    Users:[]snellcfg.SnapshotUser{{ID:1,UUID:uuids[1],GrantID:ga},{ID:2,UUID:uuids[2],GrantID:grants[2]}}})
   case "/api/v2/server/snell/native/settle":
    var req struct{snellcfg.TrafficReport;Isolate bool `json:"isolate"`}
    if e:=json.NewDecoder(r.Body).Decode(&req);e!=nil||!req.Isolate{t.Error("isolation contract missing");w.WriteHeader(400);return}
@@ -56,10 +59,16 @@ func TestSnellPreviewM53IsolatedUserContinuesOtherTCP(t *testing.T){
    }
    a:=snellcfg.Receipt{NodeID:60,ReportID:req.ReportID,Digest:digest,Status:"recorded",Charged:true}
    for _,row:=range req.Rows{
-    if grants[row.UserID]!=req.Grants[row.UserID]{t.Error("wrong grant");w.WriteHeader(409);return}
     switch row.UserID{
-    case 1:a.Status="isolated";a.Charged=false;a.IsolatedUsers=[]int64{1};stagedA[0]+=row.Upload;stagedA[1]+=row.Download
-    case 2:totalB[0]+=row.Upload;totalB[1]+=row.Download
+    case 1:
+     switch req.Grants[1]{
+     case grants[1]:a.Status="isolated";a.Charged=false;a.IsolatedUsers=[]int64{1};stagedA[0]+=row.Upload;stagedA[1]+=row.Download
+     case newGrantA:chargedNewA[0]+=row.Upload;chargedNewA[1]+=row.Download
+     default:t.Error("wrong A grant");w.WriteHeader(409);return
+     }
+    case 2:
+     if req.Grants[2]!=grants[2]{t.Error("wrong B grant");w.WriteHeader(409);return}
+     totalB[0]+=row.Upload;totalB[1]+=row.Download
     default:t.Error("unexpected user");w.WriteHeader(400);return
     }
    }
@@ -108,4 +117,12 @@ func TestSnellPreviewM53IsolatedUserContinuesOtherTCP(t *testing.T){
  if e==nil{t.Fatal("isolated user reauthorized by stale snapshot")}
  wait("healthy traffic did not settle",func()bool{mu.Lock();defer mu.Unlock();return totalB==[2]int64{8,8}&&stagedA[0]>=4&&stagedA[1]>=4})
  if !s.IsRunning(){t.Fatal("isolated user stopped node")}
+ // Same wire PSK, new internal authenticated slot; old traffic stays old.
+ mu.Lock();currentGrantA=newGrantA;mu.Unlock()
+ wait("new grant was not admitted",func()bool{s.mu.RLock();defer s.mu.RUnlock();return len(s.users)==2})
+ a2,err:=dial(1);if err!=nil{t.Fatal("new grant dial",err)};defer a2.Close()
+ if err=echo(a2);err!=nil{t.Fatal("new grant not functional",err)}
+ if err=echo(b);err!=nil{t.Fatal("healthy connection interrupted at period transition",err)}
+ wait("new period usage was not independently settled",func()bool{mu.Lock();defer mu.Unlock();return totalB==[2]int64{12,12}&&chargedNewA==[2]int64{4,4}})
+ if !s.IsRunning(){t.Fatal("grant transition stopped node")}
 }

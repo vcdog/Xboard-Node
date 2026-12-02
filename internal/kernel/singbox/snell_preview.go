@@ -27,10 +27,25 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 	}
 	list := make([]snellcfg.User, len(users))
 	for i,u := range users { list[i] = snellcfg.User{ID:int64(u.ID), UUID:u.UUID} }
-	return snellcfg.BuildPSKPreview(snellcfg.PSKConfig{
+	in,err:=snellcfg.BuildPSKPreview(snellcfg.PSKConfig{
 		NodeID:n.SnellPreview.NodeID, Port:n.ServerPort, Version:n.Version,
 		DerivationKey:n.SnellPreview.DerivationKey, Mode:n.SnellPreview.Mode,
 	}, list)
+	if err!=nil{return snellcfg.PSKInbound{},err}
+	// Preserve real UID/UUID for independent PSK derivation, but use a
+	// distinct internal authenticated name per grant counter slot.
+	aliases:=map[string]string{}
+	slots:=map[int]bool{}
+	for _,u:=range users{
+		if u.SnellAuthName==""&&u.SnellAccountingSlot==0{continue}
+		if u.SnellAccountingSlot<=0||u.SnellAuthName!="billing-slot-"+strconv.Itoa(u.SnellAccountingSlot)||slots[u.SnellAccountingSlot]{
+			return snellcfg.PSKInbound{},errors.New("snell: invalid billing counter slot")
+		}
+		aliases[u.UUID]=u.SnellAuthName;slots[u.SnellAccountingSlot]=true
+	}
+	if len(aliases)!=0&&len(aliases)!=len(users){return snellcfg.PSKInbound{},errors.New("snell: mixed accounting identities")}
+	for i:=range in.Users{if alias,ok:=aliases[in.Users[i].Name];ok{in.Users[i].Name=alias}}
+	return in,nil
 }
 
 func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
@@ -56,7 +71,7 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 	if err != nil { cancel(); return fmt.Errorf("create snell preview: %w",err) }
 	ct := NewConnTracker(0)
 	ct.snellUDPEnabled.Store(n.SnellPreview.EnableUDP)
-	ct.SetUserMap(buildUserMap(users))
+	ct.SetUserMap(buildSnellUserMap(users))
 	if s.speedLimitFunc != nil { ct.SetSpeedLimitFunc(s.speedLimitFunc) }
 	if s.deviceLimitFunc != nil { ct.SetDeviceLimitFunc(s.deviceLimitFunc) }
 	// Mandatory: install the tracker before opening the listener.
@@ -106,7 +121,7 @@ func (s *SingBox) updateSnellPreviewLocked(users []model.UserSpec) error {
 		if err != nil { return err }
 		for _,u := range cfg.Users { next = append(next,option.SnellUser{Name:u.Name,PSK:u.PSK}) }
 	}
-	oldMap,newMap := buildUserMap(s.users),buildUserMap(users)
+	oldMap,newMap := buildSnellUserMap(s.users),buildSnellUserMap(users)
 	union := make(map[string]int,len(oldMap)+len(newMap))
 	for uuid,id := range oldMap { union[uuid] = id }
 	for uuid,id := range newMap {
@@ -129,6 +144,15 @@ func (s *SingBox) closeSnellPreviewUserLocked(uuid string) error {
 	if err != nil { return err }
 	closer,ok := in.(interface{ CloseUserTransports(string) int })
 	if !ok { return errors.New("snell: physical transport close unavailable") }
+	for _,u:=range s.users{if u.UUID==uuid&&u.SnellAuthName!=""{uuid=u.SnellAuthName;break}}
 	closer.CloseUserTransports(uuid)
 	return nil
+}
+
+func buildSnellUserMap(users []model.UserSpec)map[string]int{
+ m:=make(map[string]int,len(users))
+ for _,u:=range users{
+  if u.SnellAccountingSlot>0&&u.SnellAuthName!=""{m[u.SnellAuthName]=u.SnellAccountingSlot}else{m[u.UUID]=u.ID}
+ }
+ return m
 }

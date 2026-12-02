@@ -5,6 +5,7 @@ package singbox
 import (
  "context"
  "errors"
+ "strconv"
  "sync"
  "time"
 
@@ -23,18 +24,22 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  runCtx,cancel:=context.WithCancel(ctx)
  defer cancel()
  grants:=map[int64]string{}
+ bindings:=map[int]snellcfg.AccountingBinding{}
+ slots:=map[string]int{}
  var grantMu sync.Mutex
  beforeApply:=func(snapshot *snellcfg.Snapshot)error{
   if !client.IsBillingPreview(){return nil}
   grantMu.Lock();defer grantMu.Unlock()
-  return filterM53Snapshot(snapshot,grants,client.IsIsolationPreview(),reporter)
+  return filterM53Snapshot(snapshot,grants,bindings,slots,client.IsIsolationPreview(),reporter)
  }
  capture:=func(ct *ConnTracker,final bool)error{
   if ct==nil{return nil}
   totals,_,_:=ct.GetUserTraffic()
   grantMu.Lock()
   copied:=make(map[int64]string,len(grants));for id,g:=range grants{copied[id]=g}
+  bound:=make(map[int]snellcfg.AccountingBinding,len(bindings));for id,b:=range bindings{bound[id]=b}
   grantMu.Unlock()
+  if client.IsIsolationPreview(){return reporter.CaptureEpochs(totals,bound,final)}
   if final{return reporter.CaptureFinal(totals,copied)}
   return reporter.Capture(totals,copied)
  }
@@ -80,11 +85,11 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  return errors.Join(retErr,err)
 }
 
-// Each cumulative tracker generation has one grant per user. A changed
-// user is removed from the applied snapshot, not from its old accounting
-// map. Never assign its remaining bytes to the new grant. A new tracker
-// generation can authorize a different grant after draining old reports.
-func filterM53Snapshot(snapshot *snellcfg.Snapshot,grants map[int64]string,isolate bool,reporter *snellcfg.AccountingReporter)error{
+// A grant gets its own immutable internal authenticated name and counter
+// slot. Old tracked connections retain their old stats pointer. A new
+// grant can be admitted without resetting counters or stopping other users.
+const maxM53CounterSlots=100000
+func filterM53Snapshot(snapshot *snellcfg.Snapshot,grants map[int64]string,bindings map[int]snellcfg.AccountingBinding,slots map[string]int,isolate bool,reporter *snellcfg.AccountingReporter)error{
  if !isolate{
   for _,u:=range snapshot.Users{if old,ok:=grants[u.ID];ok&&old!=u.GrantID{return errors.New("snell: billing epoch changed; revoke and reconcile before restart")}}
   for _,u:=range snapshot.Users{grants[u.ID]=u.GrantID}
@@ -94,9 +99,17 @@ func filterM53Snapshot(snapshot *snellcfg.Snapshot,grants map[int64]string,isola
  for _,u:=range snapshot.Users{
   if old,ok:=grants[u.ID];ok&&old!=u.GrantID{
    if err:=reporter.BlockGrant(u.ID,old);err!=nil{return err}
-   continue
   }
   if reporter.IsGrantBlocked(u.ID,u.GrantID){continue}
+  slot,ok:=slots[u.GrantID]
+  if !ok{
+   if len(bindings)>=maxM53CounterSlots{return errors.New("snell: counter slot capacity exhausted")}
+   slot=len(bindings)+1
+   slots[u.GrantID]=slot
+   bindings[slot]=snellcfg.AccountingBinding{UserID:u.ID,GrantID:u.GrantID}
+  }
+  if bindings[slot].UserID!=u.ID{return errors.New("snell: grant user binding conflict")}
+  u.AccountingSlot=slot;u.AuthName="billing-slot-"+strconv.Itoa(slot)
   grants[u.ID]=u.GrantID
   eligible=append(eligible,u)
  }

@@ -19,6 +19,9 @@ const maxLiveAccountingPending=6 // reserve two slots for orderly final capture
 const maxAccountingState=8<<20
 const maxBlockedGrants=100000
 
+// AccountingBinding maps a process-local counter slot to its immutable real user and grant.
+type AccountingBinding struct{UserID int64;GrantID string}
+
 type accountingState struct{
  Origin string `json:"origin"`
  ScopeID int64 `json:"scope_id"`
@@ -184,43 +187,64 @@ func(a *AccountingReporter)Begin(ctx context.Context)error{
 // previous report is awaiting ACK. Regressions must be reconciled, never
 // interpreted as a new generation while the process is alive.
 func(a *AccountingReporter)Capture(totals map[int][2]int64,grants map[int64]string)error{
- return a.capture(totals,grants,maxLiveAccountingPending)
+ return a.capture(totals,grants,nil,maxLiveAccountingPending)
 }
 // CaptureFinal is called after the listener has stopped and the background
 // sampler/sender joined. Reserved slots reduce, not eliminate, the loss
 // risk on a full queue or failed filesystem.
 func(a *AccountingReporter)CaptureFinal(totals map[int][2]int64,grants map[int64]string)error{
- return a.capture(totals,grants,maxAccountingPending)
+ return a.capture(totals,grants,nil,maxAccountingPending)
 }
-func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]string,limit int)error{
+// CaptureEpochs allows old and new grant counters for the same real user
+// to coexist. Slot counters never reset within the tracker generation.
+func(a *AccountingReporter)CaptureEpochs(totals map[int][2]int64,bindings map[int]AccountingBinding,final bool)error{
+ if !a.client.isolate||bindings==nil{return errors.New("snell: epoch capture requires isolation bindings")}
+ limit:=maxLiveAccountingPending;if final{limit=maxAccountingPending}
+ return a.capture(totals,nil,bindings,limit)
+}
+func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]string,bindings map[int]AccountingBinding,limit int)error{
  a.mu.Lock();defer a.mu.Unlock()
  if !a.begun||a.poisoned||a.lock==nil{return errors.New("snell: accounting generation unavailable")}
  current:=make(map[int64][2]int64,len(totals))
  for uid,v:=range totals{if uid<=0||v[0]<0||v[1]<0{return errors.New("snell: invalid counters")};current[int64(uid)]=v}
  for uid,v:=range a.state.Totals{n:=current[uid];if n[0]<v[0]||n[1]<v[1]{return errors.New("snell: counters regressed")}}
- rows:=make([]TrafficRow,0,len(current))
- for uid,v:=range current{
-  old:=a.state.Totals[uid]
+ type delta struct{row TrafficRow;grant string;slot int64}
+ deltas:=make([]delta,0,len(current))
+ for slot,v:=range current{
+  old:=a.state.Totals[slot]
   u,d:=v[0]-old[0],v[1]-old[1]
   if u==0&&d==0{continue}
   if u>1<<40||d>1<<40{return errors.New("snell: sample delta exceeds report limit")}
-  rows=append(rows,TrafficRow{uid,u,d})
+  uid,g:=slot,grants[slot]
+  if bindings!=nil{
+   b,ok:=bindings[int(slot)];if !ok||b.UserID<=0{return errors.New("snell: missing epoch counter binding")}
+   uid,g=b.UserID,b.GrantID
+  }
+  if a.client.billing&&!controlTokenPattern.MatchString(g){return errors.New("snell: missing captured billing grant")}
+  deltas=append(deltas,delta{TrafficRow{uid,u,d},g,slot})
  }
- if len(rows)==0{return nil}
- sort.Slice(rows,func(i,j int)bool{return rows[i].UserID<rows[j].UserID})
+ if len(deltas)==0{return nil}
+ sort.Slice(deltas,func(i,j int)bool{if deltas[i].row.UserID==deltas[j].row.UserID{return deltas[i].slot<deltas[j].slot};return deltas[i].row.UserID<deltas[j].row.UserID})
  next:=a.state
  next.Pending=append([]TrafficReport(nil),a.state.Pending...)
- for len(rows)>0{
-  n:=min(2000,len(rows))
-  r,err:=NewTrafficReport(a.client.nodeID,rows[:n]);if err!=nil{return err}
-  if a.client.billing{
-   r.Grants=make(map[int64]string,n)
-   for _,row:=range r.Rows{g:=grants[row.UserID];if !controlTokenPattern.MatchString(g){return errors.New("snell: missing captured billing grant")};r.Grants[row.UserID]=g}
+ // One user can occur in several slot deltas. Each wire report still has
+ // one row per real user, one grant per row and its own immutable ID.
+ for len(deltas)>0{
+  rows:=make([]TrafficRow,0,min(2000,len(deltas)))
+  gs:=map[int64]string{}
+  seen:=map[int64]bool{}
+  remaining:=make([]delta,0)
+  for _,v:=range deltas{
+   if len(rows)>=2000||seen[v.row.UserID]{remaining=append(remaining,v);continue}
+   rows=append(rows,v.row);seen[v.row.UserID]=true
+   if a.client.billing{gs[v.row.UserID]=v.grant}
   }
+  r,err:=NewTrafficReport(a.client.nodeID,rows);if err!=nil{return err}
+  if a.client.billing{r.Grants=gs}
   if _,err=reportDigest(r);err!=nil{return err}
   next.Pending=append(next.Pending,r)
   if len(next.Pending)>limit{return errors.New("snell: pending report capacity exhausted")}
-  rows=rows[n:]
+  deltas=remaining
  }
  next.Totals=current
  return a.save(next)

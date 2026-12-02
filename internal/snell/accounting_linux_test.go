@@ -204,3 +204,27 @@ func TestM53IsolatedReceiptContract(t *testing.T){
  for _,ids:=range [][]int64{nil,{3},{2,2},{2,1}}{bad:=a;bad.IsolatedUsers=ids;if verifyReceiptMode(r,bad,true)==nil{t.Fatal("accepted invalid isolated users",ids)}}
  bad:=a;bad.Charged=true;if verifyReceiptMode(r,bad,true)==nil{t.Fatal("mixed receipt claimed full charge")}
 }
+
+func TestM53EpochCountersKeepDistinctGrants(t *testing.T){
+ c,e:=NewControlClient("https://example.invalid",strings.Repeat("a",64),1,11);if e!=nil{t.Fatal(e)}
+ dir:=t.TempDir();if e=os.Chmod(dir,0700);e!=nil{t.Fatal(e)}
+ a,e:=OpenAccountingReporter(c.IsolatedBillingPreview(),dir);if e!=nil{t.Fatal(e)}
+ defer a.Close()
+ if e=a.Begin(context.Background());e!=nil{t.Fatal(e)}
+ g1,g2,g3:=strings.Repeat("b",64),strings.Repeat("c",64),strings.Repeat("d",64)
+ bindings:=map[int]AccountingBinding{1:{UserID:9,GrantID:g1},2:{UserID:10,GrantID:g2},3:{UserID:9,GrantID:g3}}
+ totals:=map[int][2]int64{1:{3,5},2:{7,9},3:{11,13}}
+ if e=a.CaptureEpochs(totals,bindings,false);e!=nil{t.Fatal(e)}
+ if len(a.state.Pending)!=2{t.Fatal("two epochs for same user must use distinct report IDs")}
+ first,second:=a.state.Pending[0],a.state.Pending[1]
+ if first.ReportID==second.ReportID||len(first.Rows)!=2||len(second.Rows)!=1||first.Grants[9]!=g1||second.Grants[9]!=g3||
+  first.Rows[0]!=(TrafficRow{9,3,5})||second.Rows[0]!=(TrafficRow{9,11,13}){t.Fatal("epoch identity or delta mismatch")}
+ if e=a.CaptureEpochs(totals,bindings,false);e!=nil||len(a.state.Pending)!=2{t.Fatal("unchanged counters duplicated",e)}
+ totals[1]=[2]int64{4,6};totals[3]=[2]int64{12,14}
+ if e=a.CaptureEpochs(totals,bindings,false);e!=nil||len(a.state.Pending)!=4{t.Fatal("late old bytes were not independently staged",e)}
+ if a.state.Pending[2].Grants[9]!=g1||a.state.Pending[3].Grants[9]!=g3{t.Fatal("late old traffic assigned to new grant")}
+ if e=a.Close();e!=nil{t.Fatal(e)}
+ b,e:=OpenAccountingReporter(c.IsolatedBillingPreview(),dir);if e!=nil{t.Fatal(e)}
+ defer b.Close()
+ if len(b.state.Pending)!=4||b.state.Pending[2].Grants[9]!=g1||b.state.Pending[3].Grants[9]!=g3{t.Fatal("epoch evidence lost on restart")}
+}

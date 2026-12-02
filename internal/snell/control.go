@@ -34,6 +34,8 @@ type SnapshotUser struct {
  SpeedLimit int `json:"speed_limit"`
  DeviceLimit int `json:"device_limit"`
  GrantID string `json:"grant_id,omitempty"`
+ AccountingSlot int `json:"-"`
+ AuthName string `json:"-"`
 }
 type Snapshot struct {
  ScopeID int64 `json:"scope_id"`
