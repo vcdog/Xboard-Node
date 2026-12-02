@@ -1,0 +1,130 @@
+//go:build linux && xboard_snell_preview
+
+package main
+
+import (
+ "bytes"
+ "context"
+ "encoding/json"
+ "encoding/pem"
+ "fmt"
+ "io"
+ "net"
+ "net/http"
+ "net/http/httptest"
+ "os"
+ "os/exec"
+ "path/filepath"
+ "strings"
+ "sync"
+ "syscall"
+ "testing"
+ "time"
+
+ snell "github.com/cedar2025/xboard-node/internal/snell"
+ "github.com/sagernet/sing-snell/snellv6"
+ M "github.com/sagernet/sing/common/metadata"
+)
+
+func TestMachineRecoveryMarker(t *testing.T){
+ path,c:=localSettings(t)
+ c.NodeID=0;c.NativeMachineID=8
+ writeSettings(t,path,c)
+ if _,_,e:=loadMode(path,true);e!=nil{t.Fatal(e)}
+ if _,_,e:=load(path);e==nil{t.Fatal("machine config accepted by node")}
+ f,e:=claimMachine(c.StateDir);if e!=nil{t.Fatal(e)}
+ if _,e=claimMachine(c.StateDir);e==nil{t.Fatal("concurrent supervisor accepted")}
+ f.Close()
+ if _,e=claimMachine(c.StateDir);e==nil{t.Fatal("unclean restart accepted")}
+ if e=os.Remove(filepath.Join(c.StateDir,machineMarker));e!=nil{t.Fatal(e)}
+ child,e:=childConfig(c,11);if e!=nil{t.Fatal(e)}
+ n,_,e:=load(child);if e!=nil||n.NodeID!=11||n.NativeMachineID!=0||n.StateDir==c.StateDir{t.Fatal("child isolation",e)}
+}
+
+func TestM6MachineSupervisorWire(t *testing.T){
+ binary:=os.Getenv("XSE_M6_TEST_BINARY")
+ if binary==""{t.Skip("requires built executable")}
+ path,c:=localSettings(t);c.NodeID=0;c.NativeMachineID=8;c.RefreshSeconds=2;c.SampleMilliseconds=100
+ const uuid="123e4567-e89b-42d3-a456-000000000001"
+ key:=strings.Repeat("b",64);grant:=strings.Repeat("c",64)
+ listeners:=map[int64]net.Listener{};ports:=map[int64]int{}
+ for _,id:=range []int64{11,12}{
+  l,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)}
+  listeners[id]=l;ports[id]=l.Addr().(*net.TCPAddr).Port
+ }
+ for _,l:=range listeners{l.Close()}
+ var mu sync.Mutex
+ inventory:=[]int64{11,12}
+ totals:=map[int64][2]int64{};seen:=map[string]string{}
+ panel:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.Header.Get("Authorization")!="Bearer "+strings.Repeat("a",64){w.WriteHeader(401);return}
+  mu.Lock();defer mu.Unlock()
+  switch r.URL.Path{
+  case "/api/v2/server/snell/native/inventory":
+   _=json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"kind":"machine","native_machine_id":8,"nodes":inventory})
+  case "/api/v2/server/snell/native/snapshot":
+   var q struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing"`}
+   if json.NewDecoder(r.Body).Decode(&q)!=nil||!q.Billing{w.WriteHeader(400);return}
+   allowed:=false;for _,id:=range inventory{if id==q.NodeID{allowed=true}}
+   if !allowed{w.WriteHeader(404);return}
+   _=json.NewEncoder(w).Encode(snell.Snapshot{ScopeID:1,NodeID:q.NodeID,Nonce:q.Nonce,LeaseSeconds:60,
+    Version:6,Mode:"default",Port:ports[q.NodeID],DerivationKey:key,Users:[]snell.SnapshotUser{{ID:1,UUID:uuid,GrantID:grant}}})
+  case "/api/v2/server/snell/native/settle":
+   var q struct{snell.TrafficReport;Isolate bool `json:"isolate"`}
+   if json.NewDecoder(r.Body).Decode(&q)!=nil||!q.Isolate||ports[q.NodeID]==0||q.Grants[1]!=grant{w.WriteHeader(400);return}
+   digest,e:=snell.ReceiptDigest(q.TrafficReport);if e!=nil{w.WriteHeader(400);return}
+   k:=fmt.Sprintf("%d/%s",q.NodeID,q.ReportID);status:="recorded"
+   if old,ok:=seen[k];ok{if old!=digest{w.WriteHeader(409);return};status="duplicate"}else{
+    seen[k]=digest;n:=totals[q.NodeID]
+    for _,row:=range q.Rows{n[0]+=row.Upload;n[1]+=row.Download}
+    totals[q.NodeID]=n
+   }
+   _=json.NewEncoder(w).Encode(snell.Receipt{NodeID:q.NodeID,ReportID:q.ReportID,Digest:digest,Status:status,Charged:true})
+  default:w.WriteHeader(404)
+  }
+ }));defer panel.Close()
+ c.PanelURL=panel.URL;c.CAFile=filepath.Join(filepath.Dir(path),"ca.pem")
+ privateFile(t,c.CAFile,pem.EncodeToMemory(&pem.Block{Type:"CERTIFICATE",Bytes:panel.Certificate().Raw}))
+ writeSettings(t,path,c)
+ ctx,cancel:=context.WithTimeout(context.Background(),50*time.Second);defer cancel()
+ cmd:=exec.CommandContext(ctx,binary,"machine-run","--config",path)
+ var output bytes.Buffer;cmd.Stdout=&output;cmd.Stderr=&output
+ if e:=cmd.Start();e!=nil{t.Fatal(e)}
+ done:=make(chan error,1);go func(){done<-cmd.Wait()}()
+ stopped:=false
+ defer func(){if !stopped{_ = cmd.Process.Kill();<-done}}()
+ target,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer target.Close()
+ go func(){for{conn,e:=target.Accept();if e!=nil{return};go func(){defer conn.Close();_,_=io.Copy(conn,conn)}()}}()
+ wire:=func(id int64){
+  t.Helper();var conn net.Conn
+  for{
+   conn,e=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[id])),200*time.Millisecond)
+   if e==nil{break}
+   select{case <-ctx.Done():t.Fatal("machine listener unavailable",id);case <-time.After(100*time.Millisecond):}
+  }
+  defer conn.Close();_ = conn.SetDeadline(time.Now().Add(5*time.Second))
+  psk,e:=snell.IndependentPSK(id,1,uuid,key);if e!=nil{t.Fatal(e)}
+  client,e:=snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(psk),Mode:snellv6.ModeDefault});if e!=nil{t.Fatal(e)}
+  stream,e:=client.DialConn(conn,M.ParseSocksaddr(target.Addr().String()));if e!=nil{t.Fatal(e)};defer stream.Close()
+  if _,e=stream.Write([]byte("ping"));e!=nil{t.Fatal(e)}
+  b:=make([]byte,4);if _,e=io.ReadFull(stream,b);e!=nil||string(b)!="ping"{t.Fatal("wire echo",e)}
+ }
+ wire(11);wire(12)
+ mu.Lock();inventory=[]int64{12};mu.Unlock()
+ for{
+  conn,e:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[11])),200*time.Millisecond)
+  if e!=nil{break};conn.Close()
+  select{case <-ctx.Done():t.Fatal("removed listener retained");case <-time.After(100*time.Millisecond):}
+ }
+ wire(12)
+ if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
+ select{case e=<-done:stopped=true;if e!=nil{t.Fatal("machine stop",e,output.String())};case <-ctx.Done():t.Fatal("machine stop timeout")}
+ mu.Lock();defer mu.Unlock()
+ if totals[11]!=[2]int64{4,4}||totals[12]!=[2]int64{8,8}{t.Fatal("separate node accounting",totals)}
+ if _,e=os.Stat(filepath.Join(c.StateDir,machineMarker));!os.IsNotExist(e){t.Fatal("clean marker retained",e)}
+ for _,id:=range []int64{11,12}{
+  if _,e=os.Stat(filepath.Join(c.StateDir,fmt.Sprintf("node-%d",id),"traffic-state.json"));e!=nil{t.Fatal("accounting not retained",e)}
+ }
+ if strings.Contains(output.String(),key)||strings.Contains(output.String(),strings.Repeat("a",64)){t.Fatal("credential leaked")}
+ t.Log("PASS real two-node supervisor wire, independent settlement, removal and clean stop")
+}

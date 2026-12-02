@@ -32,19 +32,29 @@ func onlyCanceled(err error)bool{
 
 func command(args []string,out,stderr io.Writer)int{
  if len(args)==1&&args[0]=="version"{fmt.Fprintln(out,"xboard-node-snell m6-preview "+buildRevision);return 0}
- if len(args)==0||(args[0]!="run"&&args[0]!="check"){
-  fmt.Fprintln(stderr,"usage: xboard-node-snell {check|run} --config /absolute/private/config.json | version");return 2
+ if len(args)==0||(args[0]!="run"&&args[0]!="check"&&args[0]!="machine-run"&&args[0]!="machine-check"){
+  fmt.Fprintln(stderr,"usage: xboard-node-snell {check|run|machine-check|machine-run} --config /absolute/private/config.json | version");return 2
  }
  flags:=flag.NewFlagSet(args[0],flag.ContinueOnError)
  // Do not echo arbitrary arguments (which may accidentally contain a token).
  flags.SetOutput(io.Discard)
  path:=flags.String("config",defaultConfig,"private configuration")
  if flags.Parse(args[1:])!=nil||flags.NArg()!=0{fmt.Fprintln(stderr,"invalid arguments");return 2}
- c,client,e:=load(*path)
+ machine:=args[0]=="machine-run"||args[0]=="machine-check"
+ c,client,e:=loadMode(*path,machine)
  if e!=nil{fmt.Fprintln(stderr,"configuration rejected:",e);return 2}
- if args[0]=="check"{fmt.Fprintln(out,"configuration valid (local only; no network or billing operation)");return 0}
+ if args[0]=="check"||args[0]=="machine-check"{fmt.Fprintln(out,"configuration valid (local only; no network or billing operation)");return 0}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
  defer stop()
+ if machine{
+  fmt.Fprintln(out,"Snell Edition M6 Machine loopback preview starting")
+  if e=runMachine(ctx,c,client,out);e!=nil{
+   fmt.Fprintln(stderr,"Machine supervisor failed; preserve state, inspect accounting and recovery marker before restart")
+   return 1
+  }
+  fmt.Fprintln(out,"Snell Edition Machine stopped")
+  return 0
+ }
  fmt.Fprintln(out,"Snell Edition M6 loopback preview starting")
  box:=singbox.New(config.KernelConfig{Type:"singbox",ConfigDir:c.StateDir,LogLevel:"error"})
  e=box.RunM5AccountingLocal(ctx,client,c.StateDir,c.refresh(),c.sample(),c.EnableUDP)

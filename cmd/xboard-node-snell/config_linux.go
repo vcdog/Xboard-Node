@@ -22,7 +22,8 @@ const defaultConfig = "/etc/xboard-node-snell/config.json"
 type settings struct {
  PanelURL string `json:"panel_url"`
  ScopeID int64 `json:"scope_id"`
- NodeID int64 `json:"node_id"`
+ NodeID int64 `json:"node_id,omitempty"`
+ NativeMachineID int64 `json:"native_machine_id,omitempty"`
  TokenFile string `json:"token_file"`
  CAFile string `json:"ca_file,omitempty"`
  StateDir string `json:"state_dir"`
@@ -69,13 +70,18 @@ func validateDir(path string) error {
  return nil
 }
 
-func load(path string)(settings,*snell.ControlClient,error){
+func load(path string)(settings,*snell.ControlClient,error){return loadMode(path,false)}
+
+func loadMode(path string,machine bool)(settings,*snell.ControlClient,error){
  var c settings
  raw,e:=readPrivate(path,16384);if e!=nil{return c,nil,e}
  d:=json.NewDecoder(bytes.NewReader(raw));d.DisallowUnknownFields()
  if e=d.Decode(&c);e!=nil{return c,nil,errors.New("invalid configuration JSON")}
  var tail any
  if d.Decode(&tail)!=io.EOF{return c,nil,errors.New("trailing configuration JSON")}
+ if machine{
+  if c.NodeID!=0||c.NativeMachineID<=0{return c,nil,errors.New("machine mode requires native_machine_id and no node_id")}
+ }else if c.NodeID<=0||c.NativeMachineID!=0{return c,nil,errors.New("node mode requires node_id and no native_machine_id")}
  if c.RefreshSeconds==0{c.RefreshSeconds=10}
  if c.SampleMilliseconds==0{c.SampleMilliseconds=1000}
  if c.RefreshSeconds<2||c.RefreshSeconds>15||c.SampleMilliseconds<100||c.SampleMilliseconds>5000{
@@ -88,6 +94,11 @@ func load(path string)(settings,*snell.ControlClient,error){
   pem,e:=readPrivate(c.CAFile,262144);if e!=nil{return c,nil,e}
   roots=x509.NewCertPool()
   if !roots.AppendCertsFromPEM(pem){return c,nil,errors.New("invalid trusted CA")}
+ }
+ if machine{
+  client,e:=snell.NewMachineControlClientWithRoots(c.PanelURL,strings.TrimSpace(string(token)),c.ScopeID,roots)
+  if e!=nil{return c,nil,errors.New("invalid panel HTTPS or scoped credential configuration")}
+  return c,client,nil
  }
  client,e:=snell.NewControlClientWithRoots(c.PanelURL,strings.TrimSpace(string(token)),c.ScopeID,c.NodeID,roots)
  if e!=nil{return c,nil,errors.New("invalid panel HTTPS or scoped credential configuration")}

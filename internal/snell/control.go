@@ -124,6 +124,7 @@ func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
 }
 
 func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
+ if c.nodeID<=0{return Snapshot{},errors.New("snell: node control required")}
  if c.quotaReservation&&!reportIDPattern.MatchString(c.quotaInstance){return Snapshot{},errors.New("snell: quota reservation requires durable instance identity")}
  start:=time.Now()
  nonce,e:=randomID();if e!=nil{return Snapshot{},e}
