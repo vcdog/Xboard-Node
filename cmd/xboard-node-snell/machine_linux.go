@@ -160,7 +160,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
    for _,id:=range ids{
     if ctx.Err()!=nil{return nil}
     if children[id]!=nil{continue}
-    child,e:=startMachineChild(ctx,exe,c,id,events,out);if e!=nil{return e}
+    child,e:=startMachineChild(ctx,exe,c,id,events,out);if e!=nil{if ctx.Err()!=nil{return nil};return e}
     children[id]=child
    }
   }
