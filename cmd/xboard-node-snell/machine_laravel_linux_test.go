@@ -109,9 +109,11 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  token,ok:=scope["token"].(string);if !ok||len(token)!=64{t.Fatal("Machine scope credential missing")}
  const nodeCount=16
  ids:=make([]int64,0,nodeCount);ports:=make(map[int64]int,nodeCount)
+ reservations:=make([]net.Listener,0,nodeCount+1)
+ defer func(){for _,l:=range reservations{_ = l.Close()}}()
  for i:=0;i<nodeCount;i++{
   l,err:=net.Listen("tcp4","127.0.0.1:0");if err!=nil{t.Fatal(err)}
-  port:=l.Addr().(*net.TCPAddr).Port;l.Close()
+  port:=l.Addr().(*net.TCPAddr).Port;reservations=append(reservations,l)
   draft:=call(product+"/create",fixture.AdminToken,map[string]any{
    "scope_id":sid,"name":fmt.Sprintf("M6.9 machine child %02d",i+1),"host":"127.0.0.1","port":port,
    "version":6,"mode":"default","group_ids":[]int{16},"rate":"1.00",
@@ -125,11 +127,12 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
   ids=append(ids,nodeID);ports[nodeID]=port
  }
  l,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)}
- overflowPort:=l.Addr().(*net.TCPAddr).Port;l.Close()
+ overflowPort:=l.Addr().(*net.TCPAddr).Port;reservations=append(reservations,l)
  call(product+"/create",fixture.AdminToken,map[string]any{
   "scope_id":sid,"name":"M6.9 forbidden 17th child","host":"127.0.0.1","port":overflowPort,
   "version":6,"mode":"default","group_ids":[]int{16},"rate":"1.00",
  },409)
+ for _,reserved:=range reservations{_ = reserved.Close()}
  machineClient,e:=snell.NewMachineControlClientWithRoots(server.URL,token,int64(sid),roots);if e!=nil{t.Fatal("Machine control client",e)}
  inventory,e:=machineClient.MachineInventory(ctx,int64(machine))
  if e!=nil||len(inventory)!=nodeCount{t.Fatal("actual Laravel Machine inventory",len(inventory),e)}
