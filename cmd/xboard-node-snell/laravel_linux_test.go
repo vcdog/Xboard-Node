@@ -23,6 +23,7 @@ import (
  "time"
 
  snell "github.com/cedar2025/xboard-node/internal/snell"
+ "github.com/cedar2025/xboard-node/internal/snellctl"
  "github.com/sagernet/sing-snell/snellv6"
  M "github.com/sagernet/sing/common/metadata"
 )
@@ -40,6 +41,7 @@ func TestM6RealLaravelManagedNode(t *testing.T){
  var f struct{AdminToken string `json:"admin_token"`;OrdinaryToken string `json:"ordinary_token"`}
  if json.Unmarshal(raw,&f)!=nil||f.AdminToken==""||f.OrdinaryToken==""{t.Fatal("missing fixture credentials")}
  binary:=os.Getenv("XSE_M6_TEST_BINARY");if !filepath.IsAbs(binary){t.Fatal("built executable missing")}
+ cli:=os.Getenv("XSE_M6_CLI_BINARY");if !filepath.IsAbs(cli){t.Fatal("compiled CLI missing")}
  origin,_:=url.Parse("http://127.0.0.1:18088")
  proxy:=httputil.NewSingleHostReverseProxy(origin)
  transport:=http.DefaultTransport.(*http.Transport).Clone();transport.Proxy=nil
@@ -138,6 +140,27 @@ func TestM6RealLaravelManagedNode(t *testing.T){
  defer wire.Close()
  if _,e=wire.Write([]byte("ping"));e!=nil{t.Fatal(e)}
  data:=make([]byte,4);if _,e=io.ReadFull(wire,data);e!=nil||string(data)!="ping"{t.Fatal("managed wire echo failed",e)}
+ inspectCLI:=func(extra ...string)snellctl.LocalView{
+  t.Helper()
+  args:=append([]string{"_inspect","--config",path,"--mode","node","--remote"},extra...)
+  raw,e:=exec.CommandContext(ctx,cli,args...).Output()
+  if e!=nil{t.Fatal("compiled CLI inspection failed",e)}
+  for _,secret:=range []string{token,snapshot.DerivationKey,psk,snapshot.Users[0].GrantID}{
+   if secret!=""&&bytes.Contains(raw,[]byte(secret)){t.Fatal("CLI disclosed credential or grant")}
+  }
+  var v snellctl.LocalView
+  if json.Unmarshal(raw,&v)!=nil||v.Config.ScopeID!=int64(sid)||len(v.Nodes)!=1||v.Nodes[0].ID!=int64(nid){t.Fatal("invalid CLI diagnostic response")}
+  return v
+ }
+ deadline:=time.Now().Add(3*time.Second)
+ for{
+  v:=inspectCLI("--probe")
+  n:=v.Nodes[0]
+  if v.Inventory=="authenticated"&&n.Admission=="admitted"&&n.Writer=="held"&&n.Runtime!=nil&&n.Runtime.Users==1&&
+     n.Runtime.Listener&&n.ListenerProbe=="tcp_reachable"{break}
+  if time.Now().After(deadline){t.Fatal("CLI did not observe the real applied listener")}
+  time.Sleep(50*time.Millisecond)
+ }
  // Disable admission before the process exits. The authorized scope
  // must still be able to settle traffic already served.
  if state("stop",3,200)["state"]!="stopped"{t.Fatal("stop failed")}
@@ -157,5 +180,13 @@ func TestM6RealLaravelManagedNode(t *testing.T){
  var original map[string]any
  if json.Unmarshal(report,&original)!=nil{t.Fatal("captured report malformed")}
  if call("/server/snell/native/settle",token,original,200)["status"]!="duplicate"{t.Fatal("retired node receipt replay lost")}
+ v:=inspectCLI("--billing")
+ if v.Inventory!="authenticated"||v.Nodes[0].Admission!="not_admitted"||v.Nodes[0].Runtime!=nil||
+    v.Nodes[0].Accounting==nil||v.Nodes[0].Accounting.PendingReports!=0||
+    v.PanelBillingStatus!="available"||v.PanelBilling==nil||len(v.PanelBilling.Nodes)!=1||
+    v.PanelBilling.Nodes[0].Upload!=4||v.PanelBilling.Nodes[0].Download!=4{
+  t.Fatal("CLI stopped/retired state or raw native monthly statistics mismatch")
+ }
+ t.Log("PASS compiled CLI observes actual listener, retired accounting and raw monthly statistics; no credential/grant disclosure")
  t.Log("PASS native admin lifecycle, actual independent binary, native entitlement, wire payload, stopped settlement and retired receipt replay")
 }
