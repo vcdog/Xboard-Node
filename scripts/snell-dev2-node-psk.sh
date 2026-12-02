@@ -17,7 +17,11 @@ go mod edit -replace="github.com/sagernet/sing-box=$tmp/core"
 go mod edit -replace="github.com/sagernet/sing=$tmp/core/.snell-compat/sing"
 go mod edit -replace="github.com/sagernet/sing-snell=$tmp/core/.snell-compat/sing-snell"
 if [[ "${XSE_HTTP_CI:-0}" == "1" && -n "${XSE_HTTP_FIXTURE:-}" ]]; then
-  go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=120s -v -run '^TestSnellPreviewM53LaravelHTTPUAT$' ./internal/kernel/singbox
+  selector='^TestSnellPreviewM53LaravelHTTPUAT$'
+  if [[ "${XSE_QUOTA_HTTP_CI:-0}" == "1" ]]; then
+    selector='^TestSnellPreviewM53LaravelQuotaUAT$'
+  fi
+  go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=120s -v -run "$selector" ./internal/kernel/singbox
   exit
 fi
 go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=120s -v -run '^TestSnellPreview' ./internal/kernel/singbox
