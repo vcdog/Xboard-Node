@@ -65,6 +65,31 @@ func TestSnellPreviewM53LaravelWatchUAT(t *testing.T){
  checkWatch(strings.Repeat("f",64),"16",false)
  checkWatch(f.ScopeToken,"14",false)
  checkWatch(f.ScopeToken,"16",true)
+ // A real native admin mutation runs UserObserver -> NodeUserSyncJob ->
+ // NodeSyncService -> original Redis node:push. The scoped watcher must
+ // relay the native event as a hint, not merely its periodic fingerprint.
+ if os.Getenv("XSE_NATIVE_WATCH_EVENTS")=="true"{
+  addr:="wss"+strings.TrimPrefix(server.URL,"https")+"/api/v2/server/snell/native/watch?node_id=16"
+  probe,res,err:=dialer.DialContext(ctx,addr,http.Header{"Authorization":[]string{"Bearer "+f.ScopeToken}})
+  if err!=nil{if res!=nil&&res.Body!=nil{res.Body.Close()};t.Fatal("native event probe",err)}
+  defer probe.Close()
+  _=probe.SetReadDeadline(time.Now().Add(5*time.Second))
+  var frame struct{Event string `json:"event"`;ScopeID int64 `json:"scope_id"`;NodeID int64 `json:"node_id"`}
+  if err=probe.ReadJSON(&frame);err!=nil||frame.Event!="ready"{t.Fatal("native event probe not ready",err)}
+  req,err:=http.NewRequestWithContext(ctx,http.MethodPost,server.URL+"/api/v2/xse-ci-admin/user/update",strings.NewReader(`{"id":8,"speed_limit":321}`))
+  if err!=nil{t.Fatal(err)}
+  req.Header.Set("Authorization","Bearer "+f.AdminToken);req.Header.Set("Accept","application/json");req.Header.Set("Content-Type","application/json")
+  reply,err:=server.Client().Do(req);if err!=nil{t.Fatal("native admin mutation",err)}
+  _,_=io.Copy(io.Discard,io.LimitReader(reply.Body,1048576));reply.Body.Close()
+  if reply.StatusCode!=200{t.Fatal("native admin mutation status",reply.StatusCode)}
+  for{
+   if err=probe.ReadJSON(&frame);err!=nil{t.Fatal("original native event did not reach scoped WSS",err)}
+   if frame.ScopeID!=6||frame.NodeID!=16{t.Fatal("foreign event")}
+   if frame.Event=="native.changed"{break}
+  }
+  _=probe.Close()
+  t.Log("PASS native UserObserver/NodeUserSyncJob event reaches scoped WSS as hint")
+ }
  client,e:=snellcfg.NewControlClientWithRoots(server.URL,f.ScopeToken,6,16,roots);if e!=nil{t.Fatal(e)}
  client=client.ResetDrainPreview().WatchPreview()
  initial,e:=client.Fetch(ctx);if e!=nil||len(initial.Users)!=2{t.Fatal("watch fixture snapshot",e)}

@@ -61,7 +61,7 @@ func(c *ControlClient)watchOnce(ctx context.Context,wake chan<- struct{})(ready 
   }
   switch m.Event{
   case "heartbeat":
-  case "changed":notifyWatch(wake)
+  case "changed","native.changed":notifyWatch(wake)
   default:return ready
   }
  }
