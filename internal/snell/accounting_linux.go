@@ -17,6 +17,7 @@ import (
 const maxAccountingPending=8
 const maxLiveAccountingPending=6 // reserve two slots for orderly final capture
 const maxAccountingState=8<<20
+const maxBlockedGrants=100000
 
 type accountingState struct{
  Origin string `json:"origin"`
@@ -26,6 +27,7 @@ type accountingState struct{
  Generation string `json:"generation"`
  Totals map[int64][2]int64 `json:"totals"`
  Pending []TrafficReport `json:"pending"`
+ Blocked map[string]int64 `json:"blocked_grants,omitempty"`
 }
 
 // AccountingReporter owns one private state directory and one tracker
@@ -63,6 +65,8 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
   a.Close();return nil,errors.New("snell: accounting state binding mismatch")
  }
  for id,v:=range st.Totals{if id<=0||v[0]<0||v[1]<0{a.Close();return nil,errors.New("snell: invalid persisted totals")}}
+ if len(st.Blocked)>maxBlockedGrants||(!client.isolate&&len(st.Blocked)>0){a.Close();return nil,errors.New("snell: isolated state requires isolation mode")}
+ for grant,uid:=range st.Blocked{if !controlTokenPattern.MatchString(grant)||uid<=0{a.Close();return nil,errors.New("snell: invalid blocked grant")}}
  ids:=map[string]bool{}
  for _,r:=range st.Pending{
   if _,e=reportDigest(r);e!=nil||r.NodeID!=client.nodeID||(r.Grants!=nil)!=client.billing||ids[r.ReportID]{a.Close();return nil,errors.New("snell: invalid persisted report")}
@@ -112,17 +116,51 @@ func(a *AccountingReporter)Drain(ctx context.Context)error{
   if len(a.state.Pending)==0{a.mu.Unlock();return nil}
   report:=a.state.Pending[0]
   a.mu.Unlock()
-  if _,err:=a.client.Report(ctx,report);err!=nil{return err}
+  receipt,err:=a.client.Report(ctx,report);if err!=nil{return err}
   a.mu.Lock()
   if a.poisoned||a.lock==nil||len(a.state.Pending)==0||a.state.Pending[0].ReportID!=report.ReportID{
    a.mu.Unlock();return errors.New("snell: accounting ACK state changed")
   }
   next:=a.state
   next.Pending=append([]TrafficReport(nil),a.state.Pending[1:]...)
-  err:=a.save(next)
+  if receipt.Status=="isolated"{
+   next.Blocked=copyBlocked(a.state.Blocked)
+   for _,uid:=range receipt.IsolatedUsers{
+    if err=addBlocked(next.Blocked,uid,report.Grants[uid]);err!=nil{a.mu.Unlock();return err}
+   }
+  }
+  err=a.save(next)
   a.mu.Unlock()
   if err!=nil{return err}
  }
+}
+
+// Blocked grants are durable, not a replacement for panel authorization.
+func copyBlocked(old map[string]int64)map[string]int64{
+ out:=make(map[string]int64,len(old))
+ for grant,uid:=range old{out[grant]=uid}
+ return out
+}
+func addBlocked(blocked map[string]int64,uid int64,grant string)error{
+ if uid<=0||!controlTokenPattern.MatchString(grant){return errors.New("snell: invalid blocked grant")}
+ if old,ok:=blocked[grant];ok{if old!=uid{return errors.New("snell: blocked grant identity conflict")};return nil}
+ if len(blocked)>=maxBlockedGrants{return errors.New("snell: blocked grant capacity exhausted")}
+ blocked[grant]=uid
+ return nil
+}
+func(a *AccountingReporter) IsGrantBlocked(uid int64,grant string)bool{
+ a.mu.Lock();defer a.mu.Unlock()
+ _,ok:=a.state.Blocked[grant]
+ // Even a mismatched owner must not be authorized.
+ return ok
+}
+func(a *AccountingReporter) BlockGrant(uid int64,grant string)error{
+ a.mu.Lock();defer a.mu.Unlock()
+ if !a.begun||a.poisoned||a.lock==nil||!a.client.isolate{return errors.New("snell: isolation writer unavailable")}
+ if old,ok:=a.state.Blocked[grant];ok&&old==uid{return nil}
+ next:=a.state;next.Blocked=copyBlocked(a.state.Blocked)
+ if err:=addBlocked(next.Blocked,uid,grant);err!=nil{return err}
+ return a.save(next)
 }
 
 // Begin must run BEFORE starting a fresh ConnTracker. Outstanding reports

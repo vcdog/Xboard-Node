@@ -25,6 +25,7 @@ type ControlClient struct {
  scopeID,nodeID int64
  http *http.Client
  billing bool
+ isolate bool
 }
 
 type SnapshotUser struct {
@@ -72,6 +73,10 @@ func NewControlClientWithRoots(origin,token string,scopeID,nodeID int64,roots *x
 // The original observational client is unchanged.
 func(c *ControlClient) BillingPreview()*ControlClient{next:=*c;next.billing=true;return &next}
 func(c *ControlClient) IsBillingPreview()bool{return c.billing}
+// IsolatedBillingPreview opts in to durable mixed outcomes. The panel must
+// explicitly enable the corresponding contract. It is not a production mode.
+func(c *ControlClient) IsolatedBillingPreview()*ControlClient{next:=*c;next.billing=true;next.isolate=true;return &next}
+func(c *ControlClient) IsIsolationPreview()bool{return c.isolate}
 
 func randomID()(string,error){var b [16]byte;_,e:=rand.Read(b[:]);return hex.EncodeToString(b[:]),e}
 

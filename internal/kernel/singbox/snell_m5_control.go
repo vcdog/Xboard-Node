@@ -22,7 +22,7 @@ func(s *SingBox) RunM5Local(ctx context.Context,client *snellcfg.ControlClient,i
  return s.runM5Local(ctx,client,interval,nil,nil,false)
 }
 
-func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(snellcfg.Snapshot)error,finish func(),udp bool)error{
+func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,finish func(),udp bool)error{
  if client==nil||s.IsRunning(){return errors.New("snell: fresh local preview required")}
  limits:=limiter.New()
  speed:=limiter.NewSpeedTracker(limits)
@@ -43,7 +43,7 @@ func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,i
   next:=&model.NodeSpec{Protocol:"snell",ListenIP:"127.0.0.1",ServerPort:snapshot.Port,Version:snapshot.Version,
    SnellPreview:&model.SnellPreviewSpec{NodeID:snapshot.NodeID,DerivationKey:snapshot.DerivationKey,Mode:snapshot.Mode,EnableUDP:udp}}
   if spec!=nil&&!reflect.DeepEqual(spec,next){return errors.New("snell: preview config changed; restart required")}
-  if beforeApply!=nil{if e:=beforeApply(snapshot);e!=nil{return e}}
+  if beforeApply!=nil{if e:=beforeApply(&snapshot);e!=nil{return e}}
   if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired before apply")}
   users:=make([]model.UserSpec,0,len(snapshot.Users))
   for _,u:=range snapshot.Users{users=append(users,model.UserSpec{ID:int(u.ID),UUID:u.UUID,SpeedLimit:u.SpeedLimit,DeviceLimit:u.DeviceLimit})}

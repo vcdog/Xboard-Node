@@ -24,14 +24,10 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  defer cancel()
  grants:=map[int64]string{}
  var grantMu sync.Mutex
- beforeApply:=func(snapshot snellcfg.Snapshot)error{
+ beforeApply:=func(snapshot *snellcfg.Snapshot)error{
   if !client.IsBillingPreview(){return nil}
   grantMu.Lock();defer grantMu.Unlock()
-  // Do not mix two billing epochs in one cumulative user counter.
-  // Previously authorized grants stay available for final historical deltas.
-  for _,u:=range snapshot.Users{if old,ok:=grants[u.ID];ok&&old!=u.GrantID{return errors.New("snell: billing epoch changed; revoke and reconcile before restart")}}
-  for _,u:=range snapshot.Users{grants[u.ID]=u.GrantID}
-  return nil
+  return filterM53Snapshot(snapshot,grants,client.IsIsolationPreview(),reporter)
  }
  capture:=func(ct *ConnTracker,final bool)error{
   if ct==nil{return nil}
@@ -82,4 +78,28 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  // This caller already checked and owns this dedicated instance.
  err=s.runM5Local(runCtx,client,refresh,beforeApply,finish,udp)
  return errors.Join(retErr,err)
+}
+
+// Each cumulative tracker generation has one grant per user. A changed
+// user is removed from the applied snapshot, not from its old accounting
+// map. Never assign its remaining bytes to the new grant. A new tracker
+// generation can authorize a different grant after draining old reports.
+func filterM53Snapshot(snapshot *snellcfg.Snapshot,grants map[int64]string,isolate bool,reporter *snellcfg.AccountingReporter)error{
+ if !isolate{
+  for _,u:=range snapshot.Users{if old,ok:=grants[u.ID];ok&&old!=u.GrantID{return errors.New("snell: billing epoch changed; revoke and reconcile before restart")}}
+  for _,u:=range snapshot.Users{grants[u.ID]=u.GrantID}
+  return nil
+ }
+ eligible:=make([]snellcfg.SnapshotUser,0,len(snapshot.Users))
+ for _,u:=range snapshot.Users{
+  if old,ok:=grants[u.ID];ok&&old!=u.GrantID{
+   if err:=reporter.BlockGrant(u.ID,old);err!=nil{return err}
+   continue
+  }
+  if reporter.IsGrantBlocked(u.ID,u.GrantID){continue}
+  grants[u.ID]=u.GrantID
+  eligible=append(eligible,u)
+ }
+ snapshot.Users=eligible
+ return nil
 }

@@ -28,6 +28,7 @@ type Receipt struct{
  Digest string `json:"digest"`
  Status string `json:"status"`
  Charged bool `json:"charged"`
+ IsolatedUsers []int64 `json:"isolated_users,omitempty"`
 }
 func reportDigest(r TrafficReport)(string,error){
  if r.NodeID<=0||!reportIDPattern.MatchString(r.ReportID)||len(r.Rows)<1||len(r.Rows)>2000{return "",errors.New("snell: invalid report")}
@@ -58,9 +59,20 @@ func NewTrafficReport(nodeID int64,rows []TrafficRow)(TrafficReport,error){
 }
 // ReceiptDigest is the cross-language canonical report digest.
 func ReceiptDigest(r TrafficReport)(string,error){return reportDigest(r)}
-func verifyReceipt(r TrafficReport,a Receipt)error{
+func verifyReceipt(r TrafficReport,a Receipt)error{return verifyReceiptMode(r,a,false)}
+func verifyReceiptMode(r TrafficReport,a Receipt,isolate bool)error{
  digest,e:=reportDigest(r);if e!=nil{return e}
- if a.NodeID!=r.NodeID||a.ReportID!=r.ReportID||a.Digest!=digest||a.Charged!=(r.Grants!=nil)||(a.Status!="recorded"&&a.Status!="duplicate"){return errors.New("snell: mismatched observational receipt")}
+ if a.NodeID!=r.NodeID||a.ReportID!=r.ReportID||a.Digest!=digest{return errors.New("snell: mismatched receipt identity")}
+ if a.Status=="isolated"{
+  if !isolate||r.Grants==nil||a.Charged||len(a.IsolatedUsers)==0||len(a.IsolatedUsers)>len(r.Rows){return errors.New("snell: invalid isolated receipt")}
+  var last int64
+  for _,id:=range a.IsolatedUsers{
+   if id<=last||!controlTokenPattern.MatchString(r.Grants[id]){return errors.New("snell: invalid isolated user identity")}
+   last=id
+  }
+  return nil
+ }
+ if len(a.IsolatedUsers)!=0||a.Charged!=(r.Grants!=nil)||(a.Status!="recorded"&&a.Status!="duplicate"){return errors.New("snell: mismatched receipt outcome")}
  return nil
 }
 func(c *ControlClient) Report(ctx context.Context,r TrafficReport)(Receipt,error){
@@ -68,8 +80,10 @@ func(c *ControlClient) Report(ctx context.Context,r TrafficReport)(Receipt,error
  if _,e:=reportDigest(r);e!=nil{return Receipt{},e}
  var a Receipt
  path:="report";if c.billing{path="settle"}
- if e:=c.post(ctx,path,r,&a);e!=nil{return Receipt{},e}
- if e:=verifyReceipt(r,a);e!=nil{return Receipt{},e}
+ var body any=r
+ if c.isolate{body=struct{TrafficReport;Isolate bool `json:"isolate"`}{r,true}}
+ if e:=c.post(ctx,path,body,&a);e!=nil{return Receipt{},e}
+ if e:=verifyReceiptMode(r,a,c.isolate);e!=nil{return Receipt{},e}
  return a,nil
 }
 

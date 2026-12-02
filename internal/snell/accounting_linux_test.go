@@ -158,3 +158,49 @@ func TestM53QueueReserveAndFailedPublication(t *testing.T){
  defer recovered.Close()
  if recovered.state.Totals[1]!=[2]int64{7,7}||len(recovered.state.Pending)!=7{t.Fatal("committed checkpoint not recovered")}
 }
+
+func TestM53IsolatedReceiptPersistsBlockedGrant(t *testing.T){
+ var fixtureMu sync.Mutex
+ var bad=true
+ var seen string
+ c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  var got struct{TrafficReport;Isolate bool `json:"isolate"`}
+  if e:=json.NewDecoder(r.Body).Decode(&got);e!=nil||!got.Isolate{t.Error("missing isolation contract");w.WriteHeader(400);return}
+  digest,e:=ReceiptDigest(got.TrafficReport);if e!=nil{t.Error(e);w.WriteHeader(400);return}
+  fixtureMu.Lock();defer fixtureMu.Unlock()
+  if seen!=""&&seen!=got.ReportID{t.Error("report identity changed on retry")}
+  seen=got.ReportID
+  ids:=[]int64{2};if bad{ids=[]int64{3}}
+  _=json.NewEncoder(w).Encode(Receipt{NodeID:got.NodeID,ReportID:got.ReportID,Digest:digest,Status:"isolated",Charged:false,IsolatedUsers:ids})
+ }))
+ c=c.IsolatedBillingPreview()
+ dir:=t.TempDir();if e:=os.Chmod(dir,0700);e!=nil{t.Fatal(e)}
+ a,e:=OpenAccountingReporter(c,dir);if e!=nil{t.Fatal(e)}
+ defer a.Close()
+ ctx:=context.Background()
+ if e=a.Begin(ctx);e!=nil{t.Fatal(e)}
+ grants:=map[int64]string{1:strings.Repeat("b",64),2:strings.Repeat("c",64)}
+ if e=a.Capture(map[int][2]int64{1:{3,9},2:{1,5}},grants);e!=nil{t.Fatal(e)}
+ if e=a.Drain(ctx);e==nil||len(a.state.Pending)!=1{t.Fatal("invalid isolated receipt cleared pending")}
+ fixtureMu.Lock();bad=false;fixtureMu.Unlock()
+ if e=a.Drain(ctx);e!=nil{t.Fatal(e)}
+ if len(a.state.Pending)!=0||a.IsGrantBlocked(1,grants[1])||!a.IsGrantBlocked(2,grants[2]){t.Fatal("incorrect user isolation")}
+ if e=a.Close();e!=nil{t.Fatal(e)}
+ legacy:=*c;legacy.isolate=false
+ if b,e:=OpenAccountingReporter(&legacy,dir);e==nil{b.Close();t.Fatal("unsafe downgrade")}
+ b,e:=OpenAccountingReporter(c,dir);if e!=nil{t.Fatal(e)}
+ defer b.Close()
+ if e=b.Begin(ctx);e!=nil{t.Fatal(e)}
+ if !b.IsGrantBlocked(2,grants[2])||b.IsGrantBlocked(2,strings.Repeat("d",64)){t.Fatal("blocked grant did not persist or new grant blocked")}
+ if e=b.BlockGrant(1,grants[1]);e!=nil||!b.IsGrantBlocked(1,grants[1]){t.Fatal("explicit grant block failed",e)}
+}
+
+func TestM53IsolatedReceiptContract(t *testing.T){
+ r:=TrafficReport{NodeID:11,ReportID:strings.Repeat("a",32),Rows:[]TrafficRow{{1,1,1},{2,2,2}},Grants:map[int64]string{1:strings.Repeat("b",64),2:strings.Repeat("c",64)}}
+ digest,e:=ReceiptDigest(r);if e!=nil{t.Fatal(e)}
+ a:=Receipt{NodeID:r.NodeID,ReportID:r.ReportID,Digest:digest,Status:"isolated",IsolatedUsers:[]int64{2}}
+ if e=verifyReceiptMode(r,a,true);e!=nil{t.Fatal(e)}
+ if verifyReceipt(r,a)==nil{t.Fatal("legacy client accepted mixed outcome")}
+ for _,ids:=range [][]int64{nil,{3},{2,2},{2,1}}{bad:=a;bad.IsolatedUsers=ids;if verifyReceiptMode(r,bad,true)==nil{t.Fatal("accepted invalid isolated users",ids)}}
+ bad:=a;bad.Charged=true;if verifyReceiptMode(r,bad,true)==nil{t.Fatal("mixed receipt claimed full charge")}
+}
