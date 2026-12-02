@@ -154,13 +154,18 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
   }
  }
  for _,id:=range ids{waitPort(ports[id],true)}
- wire:=func(id int64){
-  t.Helper()
+ psks:=make(map[int64]string,nodeCount)
+ for _,id:=range ids{
   nodeClient,e:=snell.NewControlClientWithRoots(server.URL,token,int64(sid),id,roots)
   if e!=nil{t.Fatal("node-scoped client",e)}
   snapshot,e:=nodeClient.IsolatedBillingPreview().Fetch(ctx)
   if e!=nil||len(snapshot.Users)!=1||snapshot.Users[0].ID!=14{t.Fatal("actual node entitlement snapshot",id,e)}
   psk,e:=snell.IndependentPSK(id,14,snapshot.Users[0].UUID,snapshot.DerivationKey);if e!=nil{t.Fatal(e)}
+  psks[id]=psk
+ }
+ wire:=func(id int64){
+  t.Helper()
+  psk:=psks[id]
   raw,e:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[id])),2*time.Second);if e!=nil{t.Fatal("Machine listener unavailable",id,e)}
   defer raw.Close();_ = raw.SetDeadline(time.Now().Add(5*time.Second))
   client,e:=snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(psk),Mode:snellv6.ModeDefault});if e!=nil{t.Fatal(e)}

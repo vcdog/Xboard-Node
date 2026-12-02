@@ -128,3 +128,14 @@ func TestM6MachineSupervisorWire(t *testing.T){
  if strings.Contains(output.String(),key)||strings.Contains(output.String(),strings.Repeat("a",64)){t.Fatal("credential leaked")}
  t.Log("PASS real two-node supervisor wire, independent settlement, removal and clean stop")
 }
+
+func TestMachineModeEnforcesBoundedControlProfile(t *testing.T){
+ path,c:=localSettings(t);c.NodeID=0;c.NativeMachineID=8
+ c.RefreshSeconds=2;c.SampleMilliseconds=100
+ writeSettings(t,path,c)
+ if _,_,e:=loadMode(path,true);e==nil{t.Fatal("unsafe high-frequency Machine profile accepted")}
+ c.RefreshSeconds=15;c.SampleMilliseconds=5000;writeSettings(t,path,c)
+ if _,_,e:=loadMode(path,true);e!=nil{t.Fatal("bounded Machine profile rejected",e)}
+ c.RefreshSeconds=15;c.SampleMilliseconds=4999;writeSettings(t,path,c)
+ if _,_,e:=loadMode(path,true);e==nil{t.Fatal("sub-five-second Machine accounting accepted")}
+}
