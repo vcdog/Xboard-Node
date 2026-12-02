@@ -28,6 +28,7 @@ type ControlClient struct {
  isolate bool
  resetDrain bool
  quotaReservation bool
+ quotaInstance string // bound to fsynced accounting generation
 }
 
 type SnapshotUser struct {
@@ -36,6 +37,7 @@ type SnapshotUser struct {
  SpeedLimit int `json:"speed_limit"`
  DeviceLimit int `json:"device_limit"`
  GrantID string `json:"grant_id,omitempty"`
+ QuotaRawLimit int64 `json:"quota_raw_limit,omitempty"`
  AccountingSlot int `json:"-"`
  AuthName string `json:"-"`
 }
@@ -50,6 +52,7 @@ type Snapshot struct {
  DerivationKey string `json:"derivation_key"`
  Users []SnapshotUser `json:"users"`
  DrainTargets *[]DrainTarget `json:"drain_targets,omitempty"`
+ QuotaInstance string `json:"quota_instance,omitempty"`
  Deadline time.Time `json:"-"`
 }
 
@@ -85,9 +88,10 @@ func(c *ControlClient) IsIsolationPreview()bool{return c.isolate}
 func(c *ControlClient) ResetDrainPreview()*ControlClient{next:=*c;next.billing=true;next.isolate=true;next.resetDrain=true;return &next}
 func(c *ControlClient) IsResetDrainPreview()bool{return c.resetDrain}
 
-// Local reservation ledger opt-in. HTTP/runtime activation is deliberately
-// unavailable until the payload gate is integrated and accepted.
+// Explicit loopback quota preview; the actual instance identity must be
+// issued from an opened, fsynced accounting generation before Fetch.
 func(c *ControlClient) QuotaReservationPreview()*ControlClient{next:=*c.ResetDrainPreview();next.quotaReservation=true;return &next}
+func(c *ControlClient) IsQuotaReservationPreview()bool{return c.quotaReservation}
 
 func randomID()(string,error){var b [16]byte;_,e:=rand.Read(b[:]);return hex.EncodeToString(b[:]),e}
 
@@ -113,22 +117,24 @@ func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
 }
 
 func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
- if c.quotaReservation{return Snapshot{},errors.New("snell: quota reservation runtime not enabled")}
+ if c.quotaReservation&&!reportIDPattern.MatchString(c.quotaInstance){return Snapshot{},errors.New("snell: quota reservation requires durable instance identity")}
  start:=time.Now()
  nonce,e:=randomID();if e!=nil{return Snapshot{},e}
  var s Snapshot
- if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`;ResetDrain bool `json:"reset_drain,omitempty"`}{c.nodeID,nonce,c.billing,c.resetDrain},&s);e!=nil{return Snapshot{},e}
+ if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`;ResetDrain bool `json:"reset_drain,omitempty"`;QuotaReservation bool `json:"quota_reservation,omitempty"`;QuotaInstance string `json:"quota_instance,omitempty"`}{c.nodeID,nonce,c.billing,c.resetDrain,c.quotaReservation,c.quotaInstance},&s);e!=nil{return Snapshot{},e}
  if s.ScopeID!=c.scopeID||s.NodeID!=c.nodeID||s.Nonce!=nonce||s.LeaseSeconds<1||s.LeaseSeconds>60||s.Users==nil||len(s.Users)>MaxPSKPreviewUsers||
   s.Port<1024||s.Port>65535||!derivationKeyPattern.MatchString(s.DerivationKey)||(s.Version!=5&&s.Version!=6)||
   (s.Mode!="default"&&s.Mode!="unshaped")||(s.Version==5&&s.Mode!="default"){
   return Snapshot{},errors.New("snell: invalid scope, nonce or snapshot fields")
  }
+ if s.QuotaInstance!=c.quotaInstance||(!c.quotaReservation&&s.QuotaInstance!=""){return Snapshot{},errors.New("snell: wrong quota instance")}
  ids:=map[int64]bool{};uuids:=map[string]bool{}
  for _,u:=range s.Users{
   if u.ID<=0||int64(int(u.ID))!=u.ID||!uuidPattern.MatchString(u.UUID)||ids[u.ID]||uuids[u.UUID]||u.SpeedLimit<0||u.SpeedLimit>100000||u.DeviceLimit<0||u.DeviceLimit>100000{
    return Snapshot{},errors.New("snell: invalid snapshot user")
   }
   if c.billing {if !controlTokenPattern.MatchString(u.GrantID){return Snapshot{},errors.New("snell: missing billing grant")}}else if u.GrantID!=""{return Snapshot{},errors.New("snell: unexpected billing grant")}
+  if c.quotaReservation{if u.QuotaRawLimit<=0{return Snapshot{},errors.New("snell: missing quota ceiling")}}else if u.QuotaRawLimit!=0{return Snapshot{},errors.New("snell: unexpected quota ceiling")}
   ids[u.ID],uuids[u.UUID]=true,true
  }
  if e=validateDrainSnapshot(s,c.resetDrain);e!=nil{return Snapshot{},e}

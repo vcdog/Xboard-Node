@@ -67,3 +67,11 @@ func(c *snellCountedConn)writeWithQuota(b []byte)(int,error){
 }
 
 var _ net.Conn=(*snellCountedConn)(nil)
+
+// A poisoned budget is isolated on the next applied snapshot, never
+// considered a clean drain. It cannot be refreshed into a fresh budget.
+func(t *ConnTracker)snellQuotaPoisoned(slot int)bool{
+ t.usersMu.RLock();defer t.usersMu.RUnlock()
+ u:=t.users[slot];if u==nil{return false}
+ q:=u.snellQuota.Load();return q!=nil&&q.Poisoned()
+}

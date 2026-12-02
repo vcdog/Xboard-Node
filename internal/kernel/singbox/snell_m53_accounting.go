@@ -21,6 +21,7 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  reporter,err:=snellcfg.OpenAccountingReporter(client,dir);if err!=nil{return err}
  defer reporter.Close()
  if err=reporter.Begin(ctx);err!=nil{return err}
+ if client.IsQuotaReservationPreview(){client,err=reporter.QuotaControlForRun();if err!=nil{return err}}
  runCtx,cancel:=context.WithCancel(ctx)
  defer cancel()
  grants:=map[int64]string{}
@@ -41,7 +42,25 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
     if ct!=nil{ct.sealSnellSlot(slot)}
    }
   }
-  return filterM53Snapshot(snapshot,grants,bindings,slots,client.IsIsolationPreview(),reporter)
+  if e:=filterM53Snapshot(snapshot,grants,bindings,slots,client.IsIsolationPreview(),reporter);e!=nil{return e}
+  if client.IsQuotaReservationPreview(){
+   ct:=s.connTrackerSafe()
+   eligible:=snapshot.Users[:0]
+   for _,u:=range snapshot.Users{
+    if ct!=nil&&ct.snellQuotaPoisoned(u.AccountingSlot){
+     if e:=reporter.BlockGrant(u.ID,u.GrantID);e!=nil{return e}
+     continue
+    }
+    // Never publish a new or increased raw ceiling before fsync.
+    if e:=reporter.PrepareQuotaAdmission(u.ID,u.GrantID,u.QuotaRawLimit);e!=nil{
+     if errors.Is(e,snellcfg.ErrQuotaRecoveryRequired){continue}
+     return e
+    }
+    eligible=append(eligible,u)
+   }
+   snapshot.Users=eligible
+  }
+  return nil
  }
  capture:=func(ct *ConnTracker,final bool)error{
   captureMu.Lock();defer captureMu.Unlock()

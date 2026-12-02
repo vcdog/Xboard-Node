@@ -41,12 +41,12 @@ func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,i
  apply:=func(snapshot snellcfg.Snapshot)error{
   if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired")}
   next:=&model.NodeSpec{Protocol:"snell",ListenIP:"127.0.0.1",ServerPort:snapshot.Port,Version:snapshot.Version,
-   SnellPreview:&model.SnellPreviewSpec{NodeID:snapshot.NodeID,DerivationKey:snapshot.DerivationKey,Mode:snapshot.Mode,EnableUDP:udp}}
+   SnellPreview:&model.SnellPreviewSpec{NodeID:snapshot.NodeID,DerivationKey:snapshot.DerivationKey,Mode:snapshot.Mode,EnableUDP:udp,QuotaReservation:client.IsQuotaReservationPreview()}}
   if spec!=nil&&!reflect.DeepEqual(spec,next){return errors.New("snell: preview config changed; restart required")}
   if beforeApply!=nil{if e:=beforeApply(&snapshot);e!=nil{return e}}
   if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired before apply")}
   users:=make([]model.UserSpec,0,len(snapshot.Users))
-  for _,u:=range snapshot.Users{users=append(users,model.UserSpec{ID:int(u.ID),UUID:u.UUID,SpeedLimit:u.SpeedLimit,DeviceLimit:u.DeviceLimit,SnellAuthName:u.AuthName,SnellAccountingSlot:u.AccountingSlot})}
+  for _,u:=range snapshot.Users{users=append(users,model.UserSpec{ID:int(u.ID),UUID:u.UUID,SpeedLimit:u.SpeedLimit,DeviceLimit:u.DeviceLimit,SnellAuthName:u.AuthName,SnellAccountingSlot:u.AccountingSlot,SnellQuotaRawLimit:u.QuotaRawLimit})}
   // Existing connections cache limiters. Conservatively revoke all on
   // a limit change to avoid retaining old limits; normal add/remove is hot.
   old:=map[int]model.UserSpec{}

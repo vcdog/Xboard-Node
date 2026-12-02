@@ -25,7 +25,9 @@ func NewQuotaBudget(rawLimit int64)(*QuotaBudget,error){
 }
 func(b *QuotaBudget) RaiseLimit(rawLimit int64)error{
  b.mu.Lock();defer b.mu.Unlock()
- if b.poisoned||rawLimit<b.limit{return errors.New("quota limit regressed or budget unavailable")}
+ if rawLimit<b.limit{return errors.New("quota limit regressed")}
+// A racing ambiguous write may poison a budget during refresh. Raising
+// its ceiling cannot unpoison it, and must not stop unrelated users.
  b.limit=rawLimit
  return nil
 }
@@ -69,3 +71,5 @@ func(b *QuotaBudget) ProvenUsage(raw int64)bool{
  b.mu.Lock();defer b.mu.Unlock()
  return !b.poisoned&&b.held==0&&raw>=0&&raw==b.used
 }
+
+func(b *QuotaBudget) Poisoned()bool{b.mu.Lock();defer b.mu.Unlock();return b.poisoned}
