@@ -55,7 +55,9 @@ type AccountingReporter struct{
  // Existing state may have uncheckpointed usage from a previous process.
  // Only durable grant-specific drain proofs can survive reopening.
  fresh bool
- resumedQuota bool // only a consumed clean checkpoint may resume old owner
+ resumedQuota bool // only a consumed clean checkpoint may request a handoff
+ previousQuotaInstance string
+ quotaHandoffDone bool
  pausedQuota bool // terminal; no more capture/admission after proof
 }
 
@@ -204,13 +206,18 @@ func(a *AccountingReporter)Begin(ctx context.Context)error{
  id,err:=randomID();if err!=nil{return err}
  next:=a.state;next.Generation=id;next.Totals=map[int64][2]int64{}
  resume:=a.client.quotaReservation&&next.QuotaClean
+ prior:=""
  if a.client.quotaReservation{
-  if !resume{next.QuotaInstance=id}
-  // Consume clean evidence BEFORE a listener or HTTP snapshot may be used.
+  if resume{prior=next.QuotaInstance}
+  // Every process uses a new owner. A clean restart must atomically
+  // claim the previous owner's allowances at the panel before admission.
+  next.QuotaInstance=id
   next.QuotaClean=false
  }
  if err=a.save(next);err!=nil{return err}
  a.resumedQuota=resume
+ a.previousQuotaInstance=prior
+ a.quotaHandoffDone=!resume
  a.begun=true
  return nil
 }

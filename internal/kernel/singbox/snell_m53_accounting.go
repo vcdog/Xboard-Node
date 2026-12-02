@@ -21,7 +21,7 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  reporter,err:=snellcfg.OpenAccountingReporter(client,dir);if err!=nil{return err}
  defer reporter.Close()
  if err=reporter.Begin(ctx);err!=nil{return err}
- if client.IsQuotaReservationPreview(){client,err=reporter.QuotaControlForRun();if err!=nil{return err}}
+ if client.IsQuotaReservationPreview(){client,err=reporter.ResumeQuotaControl(ctx);if err!=nil{return err}}
  runCtx,cancel:=context.WithCancel(ctx)
  defer cancel()
  grants:=map[int64]string{}

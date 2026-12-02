@@ -12,7 +12,16 @@ import (
 )
 
 func TestM53QuotaCleanResumeConsumesMarkerAndPreservesUsage(t *testing.T){
+ var handoffs int
  c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.URL.Path=="/api/v2/server/snell/native/quota/handoff"{
+   var req struct{From string `json:"from_instance"`;To string `json:"to_instance"`;Proofs []struct{GrantID string `json:"grant_id"`;UserID int64 `json:"user_id"`;RawUsed int64 `json:"raw_used"`} `json:"proofs"`}
+   if e:=json.NewDecoder(r.Body).Decode(&req);e!=nil||req.From==req.To||len(req.Proofs)!=2||req.Proofs[0].RawUsed!=20||req.Proofs[1].RawUsed!=5{t.Error("incorrect quota handoff proof");w.WriteHeader(400);return}
+   handoffs++
+   if handoffs==1{w.WriteHeader(503);return}
+   _=json.NewEncoder(w).Encode(map[string]any{"from_instance":req.From,"to_instance":req.To,"accepted":true})
+   return
+  }
   var req struct{TrafficReport;Isolate bool `json:"isolate"`}
   if e:=json.NewDecoder(r.Body).Decode(&req);e!=nil{t.Error(e);w.WriteHeader(400);return}
   digest,e:=ReceiptDigest(req.TrafficReport);if e!=nil{t.Error(e);w.WriteHeader(400);return}
@@ -37,7 +46,9 @@ func TestM53QuotaCleanResumeConsumesMarkerAndPreservesUsage(t *testing.T){
  b,e:=OpenAccountingReporter(c,dir);if e!=nil{t.Fatal(e)};defer b.Close()
  if e=b.Begin(ctx);e!=nil{t.Fatal(e)}
  if b.state.QuotaClean||!b.resumedQuota{t.Fatal("clean flag not consumed")}
- next,e:=b.QuotaControlForRun();if e!=nil||next.quotaInstance!=bound.quotaInstance{t.Fatal("clean owner not retained",e)}
+ if _,e=b.QuotaControlForRun();e==nil{t.Fatal("handoff bypassed")}
+ if e=b.PrepareQuotaAdmission(1,g,100);e==nil{t.Fatal("admission before handoff")}
+ next,e:=b.ResumeQuotaControl(ctx);if e!=nil||next.quotaInstance==bound.quotaInstance||handoffs!=2{t.Fatal("one-time owner handoff not accepted",e)}
  if e=b.PrepareQuotaAdmission(1,g,100);e!=nil{t.Fatal(e)}
  used,e:=b.QuotaAdmissionBase(1,g);if e!=nil||used!=20{t.Fatal("wrong baseline",used,e)}
  budget,e:=NewQuotaBudgetAt(100,used);if e!=nil||budget.Remaining()!=80{t.Fatal("wrong resumed budget")}
@@ -49,7 +60,7 @@ func TestM53QuotaCleanResumeConsumesMarkerAndPreservesUsage(t *testing.T){
  if e=b.Close();e!=nil{t.Fatal(e)}
  d,e:=OpenAccountingReporter(c,dir);if e!=nil{t.Fatal(e)};defer d.Close()
  if e=d.Begin(ctx);e!=nil{t.Fatal(e)}
- dirty,e:=d.QuotaControlForRun();if e!=nil||dirty.quotaInstance==bound.quotaInstance{t.Fatal("dirty restart reused owner",e)}
+ dirty,e:=d.QuotaControlForRun();if e!=nil||(dirty.quotaInstance==bound.quotaInstance||dirty.quotaInstance==next.quotaInstance){t.Fatal("dirty restart reused owner",e)}
  if e=d.PrepareQuotaAdmission(1,g,100);e==nil{t.Fatal("dirty restart recreated prior quota")}
  if !d.HasResetDrainProof(1,h){t.Fatal("durable paused proof lost")}
 }
