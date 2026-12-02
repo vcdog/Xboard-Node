@@ -14,6 +14,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -race -count=1 -v ./internal/snell
+      - name: Fast compiled CLI contract before core build
+        run: go test -tags=xboard_snell_preview -race -count=1 -v ./internal/snellconfig ./internal/snellctl ./cmd/xbctl-snell
       - name: Actual ENOSPC on bounded disposable tmpfs
         shell: bash
         run: |

@@ -32,3 +32,18 @@ func TestManagedMachineInventory(t *testing.T){
   if _,e=c.Fetch(context.Background());e==nil{t.Fatal("machine client fetched node snapshot")}
  }
 }
+
+func TestNodeInventoryReadOnly(t *testing.T){
+ for _,body:=range []string{`{"scope_id":7,"kind":"node","nodes":[11]}`,`{"scope_id":7,"kind":"node","nodes":[]}`,
+  `{"scope_id":8,"kind":"node","nodes":[11]}`,`{"scope_id":7,"kind":"node","nodes":[12]}`,`{"scope_id":7,"kind":"machine","nodes":[11]}`}{
+  srv:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+   if r.URL.Path!="/api/v2/server/snell/native/inventory"||r.Header.Get("Authorization")!="Bearer "+strings.Repeat("a",64){w.WriteHeader(403);return}
+   _,_=w.Write([]byte(body))
+  }))
+  roots:=x509.NewCertPool();roots.AddCert(srv.Certificate())
+  c,e:=NewControlClientWithRoots(srv.URL,strings.Repeat("a",64),7,11,roots);if e!=nil{t.Fatal(e)}
+  _,e=c.NodeInventory(context.Background());srv.Close()
+  ok:=body==`{"scope_id":7,"kind":"node","nodes":[11]}`||body==`{"scope_id":7,"kind":"node","nodes":[]}`
+  if (e==nil)!=ok{t.Fatal("unexpected inventory result",e)}
+ }
+}

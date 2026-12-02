@@ -9,7 +9,6 @@ import (
  "io"
  "os"
  "os/user"
- "path/filepath"
  "regexp"
  "strconv"
  "strings"
@@ -65,7 +64,7 @@ func initConfig(args []string,forced string)error{
  watch:=f.Bool("watch",false,"");devices:=f.Bool("devices",false,"")
  if badArgs(f,args)||(*mode!="node"&&*mode!="machine")||forced!=""&&forced!=*mode||*scope<=0||
   (*mode=="node"&&(*node<=0||*machine!=0))||(*mode=="machine"&&(*machine<=0||*node!=0))||*token==""{
-  return errors.New("invalid binding arguments; see --help")
+  return fmt.Errorf("%w: invalid binding arguments; see --help",errUsage)
  }
  unlock,e:=installedLock();if e!=nil{return e};defer unlock()
  if e=inactive();e!=nil{return e}
@@ -129,11 +128,11 @@ func bindingID(v ConfigView)string{
 func bindingAction(op string,args []string)error{
  f:=flags("bind");yes:=f.Bool("yes",false,"");panel:=f.String("panel","","");node:=f.Int64("node-id",0,"");machine:=f.Int64("machine-id",0,"")
  id:=""
- if op=="remove"{if len(args)==0{return errors.New("binding ID required")};id=args[0];args=args[1:]}
- if badArgs(f,args)||!*yes{return errors.New("explicit --yes required; see help")}
- switch op{case "remove","restore":if *panel!=""||*node!=0||*machine!=0{return errors.New("unexpected binding selector")}
- case "remove-node":if *panel==""||*node<=0||*machine!=0{return errors.New("panel and node ID required")};id=fmt.Sprintf("node-%d",*node)
- case "remove-machine":if *panel==""||*machine<=0||*node!=0{return errors.New("panel and machine ID required")};id=fmt.Sprintf("machine-%d",*machine)}
+ if op=="remove"{if len(args)==0{return fmt.Errorf("%w: binding ID required",errUsage)};id=args[0];args=args[1:]}
+ if badArgs(f,args)||!*yes{return fmt.Errorf("%w: explicit --yes required; see help",errUsage)}
+ switch op{case "remove","restore":if *panel!=""||*node!=0||*machine!=0{return fmt.Errorf("%w: unexpected binding selector",errUsage)}
+ case "remove-node":if *panel==""||*node<=0||*machine!=0{return fmt.Errorf("%w: panel and node ID required",errUsage)};id=fmt.Sprintf("node-%d",*node)
+ case "remove-machine":if *panel==""||*machine<=0||*node!=0{return fmt.Errorf("%w: panel and machine ID required",errUsage)};id=fmt.Sprintf("machine-%d",*machine)}
  unlock,e:=installedLock();if e!=nil{return e};defer unlock()
  if e=inactive();e!=nil{return e}
  if exists(confDir+"/.upgrade-in-progress"){return errors.New("interrupted installation requires review")}
@@ -160,11 +159,11 @@ func lifecycle(args []string,out,errOut io.Writer)error{
   file:=f.String("file","","");sha:=f.String("sha256","","");ctl:=f.String("cli-file","","");cs:=f.String("cli-sha256","","")
   hex:=regexp.MustCompile("^[a-fA-F0-9]{64}$")
   if badArgs(f,args[1:])||!snellconfig.AbsoluteClean(*file)||!hex.MatchString(*sha)||
-   (*ctl==""&&*cs!="")||(*ctl!=""&&(!snellconfig.AbsoluteClean(*ctl)||!hex.MatchString(*cs))){return errors.New("verified local Node/CLI files and SHA256 required")}
+   (*ctl==""&&*cs!="")||(*ctl!=""&&(!snellconfig.AbsoluteClean(*ctl)||!hex.MatchString(*cs))){return fmt.Errorf("%w: verified local Node/CLI files and SHA256 required",errUsage)}
   a=append(a,*file,*sha)
   if *ctl!=""{a=append(a,*ctl,*cs)}
- case "rollback":if badArgs(f,args[1:]){return errors.New("unexpected rollback flags")}
- case "uninstall":yes:=f.Bool("yes",false,"");if badArgs(f,args[1:])||!*yes{return errors.New("uninstall requires --yes; retains all state")}
+ case "rollback":if badArgs(f,args[1:]){return fmt.Errorf("%w: unexpected rollback flags",errUsage)}
+ case "uninstall":yes:=f.Bool("yes",false,"");if badArgs(f,args[1:])||!*yes{return fmt.Errorf("%w: uninstall requires --yes; retains all state",errUsage)}
  }
  var st unix.Stat_t
  if unix.Lstat(installer,&st)!=nil||st.Mode&unix.S_IFMT!=unix.S_IFREG||st.Uid!=0||st.Mode&0022!=0{return errors.New("trusted installed lifecycle helper unavailable; use verified bundle")}

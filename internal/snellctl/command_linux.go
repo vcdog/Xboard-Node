@@ -83,6 +83,7 @@ func badArgs(f *flag.FlagSet,args []string)bool{return f.Parse(args)!=nil||f.NAr
 func outputFlag(f *flag.FlagSet)*string{return f.String("output","text","text or json")}
 func outputOK(v string)bool{return v=="text"||v=="json"}
 func jsonOut(out io.Writer,v any)error{e:=json.NewEncoder(out);e.SetIndent("","  ");return e.Encode(v)}
+var errUsage=errors.New("invalid CLI arguments")
 func root()error{if os.Geteuid()!=0{return errors.New("run this operation as root")};return nil}
 func limitedCommand(timeout time.Duration,name string,args ...string)([]byte,error){
  ctx,cancel:=context.WithTimeout(context.Background(),timeout);defer cancel()
@@ -207,7 +208,7 @@ func stream(out,errOut io.Writer,name string,args ...string)error{
 }
 
 func Run(args []string,out,errOut io.Writer,revision string)int{
- fail:=func(e error)int{fmt.Fprintln(errOut,"ERROR:",e);return 1}
+ fail:=func(e error)int{fmt.Fprintln(errOut,"ERROR:",e);if errors.Is(e,errUsage){return 2};return 1}
  invalid:=func()int{fmt.Fprintln(errOut,"Invalid arguments; see xbctl-snell --help");return 2}
  if len(args)==0||(len(args)==1&&(args[0]=="help"||args[0]=="--help"||args[0]=="-h")){fmt.Fprint(out,help);return 0}
  switch args[0]{
