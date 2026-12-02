@@ -18,6 +18,7 @@ import (
 
 var controlTokenPattern=regexp.MustCompile(`^[a-f0-9]{64}$`)
 var reportIDPattern=regexp.MustCompile(`^[a-f0-9]{32}$`)
+var ErrControlDenied=errors.New("snell: control explicitly denied authorization")
 
 type ControlClient struct {
  origin string
@@ -29,6 +30,7 @@ type ControlClient struct {
  resetDrain bool
  quotaReservation bool
  quotaInstance string // bound to fsynced accounting generation
+ watch bool // explicit advisory WSS invalidation preview
 }
 
 type SnapshotUser struct {
@@ -107,7 +109,10 @@ func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
  res,e:=c.http.Do(req)
  if e!=nil{return errors.New("snell: control request failed")}
  defer res.Body.Close()
- if res.StatusCode!=http.StatusOK{return errors.New("snell: control rejected request")}
+ if res.StatusCode!=http.StatusOK{
+  switch res.StatusCode{case 401,403,404,409:return ErrControlDenied}
+  return errors.New("snell: control rejected request")
+ }
  raw,e:=io.ReadAll(io.LimitReader(res.Body,1048577))
  if e!=nil||len(raw)>1048576{return errors.New("snell: control response too large or unreadable")}
  d:=json.NewDecoder(bytes.NewReader(raw));d.DisallowUnknownFields()
@@ -149,16 +154,27 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
 // bounded by the current lease. Callbacks must be local and bounded; a
 // blocked runtime update/stop is a separate failure mode to test in UAT.
 func(c *ControlClient) RunLease(ctx context.Context,interval time.Duration,apply func(Snapshot)error,revoke func()error) error{
- if interval<=0||interval>15*time.Second||apply==nil||revoke==nil{return errors.New("snell: invalid refresh policy")}
+ if interval<=0||interval>15*time.Second||apply==nil||revoke==nil||(c.watch&&(!c.billing||interval<time.Second)){return errors.New("snell: invalid refresh policy")}
  if err:=revoke();err!=nil{return err}
+ var wake chan struct{}
+ if c.watch{
+  watchCtx,stop:=context.WithCancel(ctx)
+  wake=make(chan struct{},1);done:=make(chan struct{})
+  go func(){defer close(done);c.runWatch(watchCtx,wake)}()
+  defer func(){stop();<-done}()
+ }
  var deadline time.Time
  active:=false
  defer func(){if active{_ = revoke()}}()
  for ctx.Err()==nil{
   if active&&!time.Now().Before(deadline){if e:=revoke();e!=nil{return e};active=false}
+  attempt:=time.Now()
   reqCtx,cancel:=context.WithTimeout(ctx,5*time.Second)
   if active{cancel();reqCtx,cancel=context.WithDeadline(ctx,minTime(deadline,time.Now().Add(5*time.Second)))}
   s,e:=c.Fetch(reqCtx);cancel()
+  // Explicit authoritative rejection revokes immediately; a transport
+  // failure still obeys the existing monotonic lease expiration.
+  if active&&errors.Is(e,ErrControlDenied){if err:=revoke();err!=nil{return err};active=false}
   if e==nil&&ctx.Err()==nil{
    // Never publish a late result. Revoke the previous ACL first if
    // its lease elapsed during fetch.
@@ -173,7 +189,17 @@ func(c *ControlClient) RunLease(ctx context.Context,interval time.Duration,apply
   delay:=interval
   if active{delay=min(delay,time.Until(deadline))}
   timer:=time.NewTimer(max(delay,0))
-  select{case <-ctx.Done():timer.Stop();case <-timer.C:}
+  select{
+  case <-ctx.Done():timer.Stop()
+  case <-timer.C:
+  case <-wake:
+   timer.Stop()
+   // Collapse bursts and limit accelerated HTTP requests to one per second.
+   // Never postpone a due lease revocation to wait for this debounce.
+   next:=attempt.Add(time.Second);if active{next=minTime(next,deadline)}
+   wait:=time.NewTimer(max(0,time.Until(next)))
+   select{case <-ctx.Done():wait.Stop();case <-wait.C:}
+  }
  }
  if active{if e:=revoke();e!=nil{return e};active=false}
  return ctx.Err()
