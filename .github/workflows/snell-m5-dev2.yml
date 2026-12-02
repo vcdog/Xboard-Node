@@ -16,7 +16,7 @@ jobs:
       - run: go test -race -count=1 -v ./internal/snell
       - name: Early shell syntax gate
         run: |
-          for script in scripts/snell-dev2-node-psk.sh deploy/snell/install.sh deploy/snell/test-install.sh; do bash -n "$script"; done
+          for script in scripts/snell-dev2-node-psk.sh deploy/snell/install.sh deploy/snell/test-install.sh deploy/snell/test-migrate-legacy.sh; do bash -n "$script"; done
       - name: Fast compiled CLI contract before core build
         run: go test -tags=xboard_snell_preview -race -count=1 -v ./internal/snellconfig ./internal/snellctl ./cmd/xbctl-snell
       - name: Actual ENOSPC on bounded disposable tmpfs
@@ -35,6 +35,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/checkout@v4
         with:
           repository: vcdog/sing-box

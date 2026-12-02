@@ -227,8 +227,10 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
   f:=flags("inspect");p:=f.String("config",configFile,"");m:=f.String("mode","auto","")
   remote:=f.Bool("remote",false,"");probe:=f.Bool("probe",false,"");installed:=f.Bool("installed",false,"")
   billing:=f.Bool("billing",false,"");month:=f.String("month","","");id:=f.Int64("billing-id",0,"")
-  if badArgs(f,args[1:])||(*probe&&!*remote)||*id<0||!validMonth(*month)||!*billing&&(*id!=0||*month!=""){return invalid()}
+  clean:=f.Bool("require-clean",false,"")
+  if badArgs(f,args[1:])||(*probe&&!*remote)||*id<0||!validMonth(*month)||!*billing&&(*id!=0||*month!="")||*clean&&(!*installed||*remote||*billing||*probe||*p!=configFile){return invalid()}
   l,e:=inspect(*p,*m,*remote,*probe,*installed);if e!=nil{return fail(e)}
+  if *clean{if e=l.cleanForMigration();e!=nil{return fail(e)}}
   if *billing{if e=enrichBilling(&l,*p,*m,*month,*id);e!=nil{return fail(e)}}
   if e=jsonOut(out,l);e!=nil{return fail(e)};return 0
  case "version":

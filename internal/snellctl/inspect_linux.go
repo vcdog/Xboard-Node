@@ -187,3 +187,29 @@ func enrichBilling(l *LocalView,path,mode,month string,id int64)error{
  if e!=nil{l.PanelBillingStatus="unavailable";return nil}
  l.PanelBillingStatus="available";l.PanelBilling=&v;return nil
 }
+
+// Strictly read-only legacy migration preflight; no replay/lock creation.
+// A clean check is not proof that no bytes were lost before checkpointing.
+func (l LocalView) cleanForMigration()error{
+ bad:=errors.New("legacy accounting needs review before migration")
+ if l.recoveryProblem()||l.MachineMarker=="active_run"||l.FreeBytes==0{return bad}
+ if l.Config.Mode=="machine"{
+  for _,name:=range []string{"traffic-state.json","pending.json",".accounting.lock"}{
+   if exists(filepath.Join(l.Config.StateDir,name)){return bad}
+  }
+ }else{
+  d,e:=os.Open(l.Config.StateDir);if e!=nil{return bad}
+  names,e:=d.Readdirnames(4097);d.Close()
+  if len(names)>4096||(e!=nil&&!errors.Is(e,io.EOF)){return bad}
+  for _,name:=range names{if strings.HasPrefix(name,"node-"){return bad}}
+  for _,name:=range []string{".machine.lock",".machine-recovery-required"}{
+   if exists(filepath.Join(l.Config.StateDir,name)){return bad}
+  }
+ }
+ for _,n:=range l.Nodes{
+  if n.Writer!="idle"&&n.Writer!="absent"{return bad}
+  if n.Runtime!=nil{return bad}
+  if a:=n.Accounting;a!=nil&&(a.DrainProofs>0||a.QuotaClean||a.QuotaInstancePresent){return bad}
+ }
+ return nil
+}

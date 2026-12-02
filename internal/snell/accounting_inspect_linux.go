@@ -28,6 +28,7 @@ type AccountingSummary struct{
  DrainProofs int `json:"drain_proofs"`
  QuotaAdmissions int `json:"quota_admissions"`
  QuotaClean bool `json:"quota_clean"`
+ QuotaInstancePresent bool `json:"quota_instance_present"`
 }
 
 func addInspect(sum *uint64,n int64)bool{
@@ -60,6 +61,6 @@ func SummarizeAccounting(raw []byte,origin string,scope,node int64)(AccountingSu
  }
  if result.PendingDetails==nil{result.PendingDetails=[]PendingSummary{}}
  result.PendingReports=len(s.Pending);result.BlockedGrants=len(s.Blocked);result.DrainProofs=len(s.DrainProofs)
- result.QuotaAdmissions=len(s.QuotaAdmissions);result.QuotaClean=s.QuotaClean
+ result.QuotaAdmissions=len(s.QuotaAdmissions);result.QuotaClean=s.QuotaClean;result.QuotaInstancePresent=s.QuotaInstance!=""
  return result,nil
 }

@@ -55,6 +55,19 @@ if [[ -n "${XSE_M6_PACKAGE_DIR:-}" ]]; then
   install -m 0644 deploy/snell/xboard-node-snell.service docs/snell-m6-executable.md "$XSE_M6_PACKAGE_DIR/"
   (cd "$XSE_M6_PACKAGE_DIR" && sha256sum xboard-node-snell install.sh xbctl-snell xboard-node-snell.service snell-m6-executable.md > SHA256SUMS.txt)
   for script in deploy/snell/install.sh deploy/snell/test-install.sh; do bash -n "$script"; done
+  # Build the exact previous Shell-edition Node from source, with the
+  # same frozen core. Test a real installed legacy unit before fresh install.
+  legacy_revision=46150cffcf018c2072a72aef792dd54f3a375b4c
+  mkdir "$tmp/legacy"
+  git -C "$root" archive "$legacy_revision" | tar -x -C "$tmp/legacy"
+  (
+    cd "$tmp/legacy"
+    go mod edit -replace="github.com/sagernet/sing-box=$tmp/core"
+    go mod edit -replace="github.com/sagernet/sing=$tmp/core/.snell-compat/sing"
+    go mod edit -replace="github.com/sagernet/sing-snell=$tmp/core/.snell-compat/sing-snell"
+    go build -mod=mod -tags=xboard_snell_preview -trimpath -ldflags "-X main.buildRevision=$legacy_revision" -o deploy/snell/xboard-node-snell ./cmd/xboard-node-snell
+  )
+  sudo env GITHUB_ACTIONS=true XSE_INSTALL_CI=1 bash deploy/snell/test-migrate-legacy.sh "$XSE_M6_PACKAGE_DIR" "$tmp/legacy/deploy/snell"
   sudo env GITHUB_ACTIONS=true XSE_INSTALL_CI=1 bash deploy/snell/test-install.sh "$XSE_M6_PACKAGE_DIR"
 fi
 

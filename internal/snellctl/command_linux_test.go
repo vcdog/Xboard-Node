@@ -53,3 +53,15 @@ func TestHealthAndRecoveryDistinguishUnknown(t *testing.T){
  l.MachineMarker="recovery_required"
  if !l.recoveryProblem(){t.Fatal("retained recovery marker ignored")}
 }
+
+func TestMigrationRequiresQuiescentCompatibleCheckpoint(t *testing.T){
+ l:=LocalView{Config:ConfigView{Mode:"node",StateDir:t.TempDir()},FreeBytes:1,MachineMarker:"not_applicable",
+  Nodes:[]NodeView{{ID:1,Writer:"idle",Accounting:&snell.AccountingSummary{}}}}
+ if e:=l.cleanForMigration();e!=nil{t.Fatal(e)}
+ n:=&l.Nodes[0]
+ n.Writer="held";if l.cleanForMigration()==nil{t.Fatal("active writer accepted")};n.Writer="idle"
+ n.Accounting.PendingReports=1;if l.cleanForMigration()==nil{t.Fatal("pending accepted")};n.Accounting.PendingReports=0
+ n.Accounting.QuotaInstancePresent=true;if l.cleanForMigration()==nil{t.Fatal("strict evidence accepted")};n.Accounting.QuotaInstancePresent=false
+ if e:=os.Mkdir(filepath.Join(l.Config.StateDir,"node-1"),0700);e!=nil{t.Fatal(e)}
+ if l.cleanForMigration()==nil{t.Fatal("machine child state in node mode accepted")}
+}

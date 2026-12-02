@@ -14,6 +14,8 @@ unitfile=/etc/systemd/system/$unit
 conf=/etc/xboard-node-snell
 state=/var/lib/xboard-node-snell
 marker=$conf/.upgrade-in-progress
+legacy_backup=$conf/.legacy-m6-backup
+legacy_revision=46150cffcf018c2072a72aef792dd54f3a375b4c
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 stage=''
 cli_stage=''
@@ -25,6 +27,7 @@ usage(){
 Usage (root, verified local bundle):
   install.sh install /path/to/xboard-node-snell NODE_SHA256 node|machine CLI_SHA256
   install.sh upgrade /path/to/xboard-node-snell NODE_SHA256 [CLI_PATH CLI_SHA256]
+  install.sh migrate-legacy /path/to/xboard-node-snell NODE_SHA256 CLI_SHA256 OLD_NODE_SHA256 OLD_CLI_SHA256 OLD_UNIT_SHA256
   install.sh rollback
   install.sh uninstall   # preserves configuration, user and all state
 HELP
@@ -53,6 +56,15 @@ for p in "$bin" "$previous" "$cli" "$cli_previous" "$unitfile" "$helper"; do
     [[ ! -e "$p" || ( -f "$p" && "$(stat -c %u "$p")" == 0 ) ]] || fail "untrusted edition file: $p"
 done
 [[ ! -e "$marker" ]] || fail 'interrupted install/upgrade marker exists; inspect binaries and accounting offline'
+trusted_digest(){
+    local file=$1 expected=$2 actual
+    [[ "$expected" =~ ^[a-fA-F0-9]{64}$ && -f "$file" && ! -L "$file" ]] ||
+        fail 'legacy file or trusted checksum missing'
+    [[ "$(stat -c '%u:%a' "$file")" == 0:755 || "$(stat -c '%u:%a' "$file")" == 0:644 ]] ||
+        fail 'legacy file ownership or mode invalid'
+    actual=$(sha256sum -- "$file"); actual=${actual%% *}
+    [[ "$actual" == "${expected,,}" ]] || fail 'legacy checksum mismatch'
+}
 stage_file(){
     local src=$1 expected=$2 dest=$3 actual
     [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || fail 'invalid SHA256'
@@ -131,6 +143,74 @@ backup_pair(){
     mv -T -- "$tmpc" "$cli_previous"
 }
 case "$1" in
+    migrate-legacy)
+        # Only the known, previously verified M6 Shell candidate is
+        # supported. The operator supplies the three installed-file
+        # digests from the old independently verified archive, not from
+        # an untrusted installation. Never delete state or auto-start.
+        [[ $# == 7 ]] || usage
+        inactive
+        account_check
+        [[ "$(systemctl is-enabled "$unit" || true)" == disabled ]] ||
+            fail 'disable the legacy edition before migration'
+        [[ "$(systemctl show "$unit" -p FragmentPath --value)" == "$unitfile" &&
+           -z "$(systemctl show "$unit" -p DropInPaths --value)" ]] ||
+            fail 'custom or unexpected unit requires separate review'
+        [[ ! -e "$helperdir" && ! -e "$cli_previous" && ! -e "$legacy_backup" && ! -L "$legacy_backup" ]] ||
+            fail 'legacy migration already performed or partial installation'
+        [[ "$(stat -c '%u:%a' "$conf/service.env")" == 0:600 && ! -L "$conf/service.env" && -f "$conf/service.env" ]] ||
+            fail 'invalid legacy service environment'
+        if cmp -s "$conf/service.env" <(printf 'XSE_CHECK=check\nXSE_RUN=run\n'); then
+            mode=node
+        elif cmp -s "$conf/service.env" <(printf 'XSE_CHECK=machine-check\nXSE_RUN=machine-run\n'); then
+            mode=machine
+        else
+            fail 'legacy service environment does not match supported mode'
+        fi
+        trusted_digest "$bin" "$5"
+        trusted_digest "$cli" "$6"
+        trusted_digest "$unitfile" "$7"
+        [[ "$(head -n 1 "$cli")" == '#!/usr/bin/env bash' ]] || fail 'legacy Shell CLI required'
+        [[ "$(runuser -u "$account" -- "$bin" version)" == "xboard-node-snell m6-preview $legacy_revision" ]] ||
+            fail 'legacy Node revision not supported by this migration'
+        [[ -f "$here/xbctl-snell" && -f "$here/$unit" && ! -L "$here/$unit" && ! -L "$here/install.sh" ]] ||
+            fail 'verified compiled bundle required'
+        stage_node "$2" "$3"
+        stage_ctl "$here/xbctl-snell" "$4"
+        validate_candidate_config
+        nv=$(node_version); cv=$(ctl_version); [[ "$nv" == "$cv" ]] || fail 'Node and CLI revision mismatch'
+        runuser -u "$account" -- "$cli_stage" _inspect --config "$conf/config.json" --mode "$mode" --installed --require-clean >/dev/null ||
+            fail 'legacy accounting is not clean or compatible; review preserved state first'
+        # Archive only trusted program/unit bytes, not the token or config.
+        # This is not an automatic cross-generation rollback.
+        begin_change
+        mkdir -m 0700 -- "$legacy_backup"
+        install -m 0600 -o root -g root -- "$bin" "$legacy_backup/xboard-node-snell"
+        install -m 0600 -o root -g root -- "$cli" "$legacy_backup/xbctl-snell"
+        install -m 0600 -o root -g root -- "$unitfile" "$legacy_backup/$unit"
+        if [[ -e "$previous" ]]; then
+            install -m 0600 -o root -g root -- "$previous" "$legacy_backup/xboard-node-snell.previous"
+        fi
+        (cd "$legacy_backup" && sha256sum -- xboard-node-snell* xbctl-snell "$unit" > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+        sync -f "$legacy_backup"
+        # Put the marker-aware unit in effect before changing either binary.
+        # Operators must not start systemd/direct processes concurrently.
+        install -m 0644 -o root -g root -- "$here/$unit" "$unitfile"
+        systemctl daemon-reload
+        inactive
+        [[ "$(systemctl is-enabled "$unit" || true)" == disabled ]] || fail 'edition was enabled during migration'
+        runuser -u "$account" -- "$cli_stage" _inspect --config "$conf/config.json" --mode "$mode" --installed --require-clean >/dev/null ||
+            fail 'accounting changed during migration; review marker and backup'
+        install -d -m 0755 -o root -g root "$helperdir"
+        install -m 0755 -o root -g root -- "$here/install.sh" "$helper"
+        mv -T -- "$stage" "$bin"; stage=''
+        mv -T -- "$cli_stage" "$cli"; cli_stage=''
+        # Legacy predecessor is archived, never offered as compiled rollback.
+        rm -f -- "$previous"
+        "$cli" config check
+        end_change
+        echo "Legacy migration complete; disabled/stopped. Original files retained in $legacy_backup."
+        ;;
     install)
         [[ $# == 5 ]] || usage
         case "$4" in node) check=check; run=run;; machine) check=machine-check; run=machine-run;; *) usage;; esac
