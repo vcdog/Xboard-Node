@@ -31,6 +31,8 @@ import (
 // Full product boundary: 16 real child processes, real Laravel admission,
 // independent Snell wire and settlement, API rate budget, disable/re-enable,
 // and graceful supervisor shutdown. Only the disposable CI fixture is used.
+type machineReportNodeContextKey struct{}
+
 func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  if os.Getenv("XSE_PRODUCT_HTTP_CI")!="1" { t.Skip("isolated product fixture only") }
  fpath:=os.Getenv("XSE_HTTP_FIXTURE")
@@ -48,11 +50,16 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  proxy.Transport=backend;defer backend.CloseIdleConnections()
  var mu sync.Mutex
  reports:=map[int64]int{}
+ settledReports:=map[int64]int{}
  requests:=map[string]int{}
  statuses:=map[string]map[int]int{}
  proxy.ModifyResponse=func(resp *http.Response)error{
   path:="";if resp.Request!=nil&&resp.Request.URL!=nil{path=resp.Request.URL.Path}
-  mu.Lock();if statuses[path]==nil{statuses[path]=map[int]int{}};statuses[path][resp.StatusCode]++;mu.Unlock()
+  mu.Lock();if statuses[path]==nil{statuses[path]=map[int]int{}};statuses[path][resp.StatusCode]++
+  if path=="/api/v2/server/snell/native/settle"&&resp.StatusCode==http.StatusOK&&resp.Request!=nil{
+   if nodeID,ok:=resp.Request.Context().Value(machineReportNodeContextKey{}).(int64);ok{settledReports[nodeID]++}
+  }
+  mu.Unlock()
   return nil
  }
  server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
@@ -65,6 +72,7 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
    var report struct{NodeID int64 `json:"node_id"`}
    if json.Unmarshal(b,&report)!=nil||report.NodeID<=0{w.WriteHeader(400);return}
    mu.Lock();reports[report.NodeID]++;mu.Unlock()
+   r=r.WithContext(context.WithValue(r.Context(),machineReportNodeContextKey{},report.NodeID))
    r.Body=io.NopCloser(bytes.NewReader(b))
   }
   proxy.ServeHTTP(w,r)
@@ -181,7 +189,7 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
   deadline:=time.Now().Add(9*time.Second)
   for{
    mu.Lock();complete:=true
-   for _,id:=range ids{if reports[id]<round{complete=false;break}}
+   for _,id:=range ids{if settledReports[id]<round{complete=false;break}}
    mu.Unlock()
    if complete{break}
    if time.Now().After(deadline){t.Fatalf("settlement round %d incomplete",round)}
@@ -236,5 +244,5 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  mu.Lock()
  for route,codes:=range statuses{if codes[429]>0{mu.Unlock();t.Fatalf("API rate limit exceeded on %s: %+v",route,codes)}}
  mu.Unlock()
- t.Logf("PASS real Laravel Machine scope, 16 child processes, 17th-node refusal, %d settlement requests, independent monthly counters, node remove/re-add, Machine disable/re-enable and graceful state-preserving shutdown",settleRequests)
+ t.Logf("PASS real Laravel Machine scope, 16 child processes, 17th-node refusal, %d settlement requests, per-node successful settlement acknowledgements, independent monthly counters, node remove/re-add, Machine disable/re-enable and graceful state-preserving shutdown",settleRequests)
 }
