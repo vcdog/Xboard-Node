@@ -42,3 +42,6 @@ The service remains stopped. Runtime-only upgrade requires reviewed CLI/state co
 ## Validation boundary
 
 CI executes actual amd64 CLI installation, a TLS mock inventory, systemd start/stop, detach/restore, paired upgrade/rollback, checksum rejection and retained-state uninstall. Runtime tests exercise real Snell wire traffic and diagnostic observations. ARM64 build verification is cross-compile/ELF only. Actual UAT, full React integration, remote update/reinstall migration, production egress, independent end-to-end client health and weighted panel reconciliation remain separate acceptance gates.
+
+## Native monthly statistics
+`billing status` and `billing inspect <node-id>` also query the scoped, read-only native monthly statistics endpoint (optional `--month YYYY-MM`; default panel's current month). The output preserves native timezone and exact period bounds; monthly bytes are from native server statistics, not an independent reconciliation of every receipt. `billing pending` stays entirely local and exposes only report ID, row count and raw bytes, not user IDs or grants. Missing/denied panel data is marked unavailable and returns nonzero rather than inventing zero. More than 16 retained node states requires selecting one node. This route requires the corresponding panel extension update; no admin token is stored on the node.

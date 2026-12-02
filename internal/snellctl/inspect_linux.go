@@ -54,6 +54,8 @@ type LocalView struct{
  MachineMarker string `json:"machine_marker"`
  FreeBytes uint64 `json:"state_free_bytes"`
  StateProblem bool `json:"state_problem"`
+ PanelBillingStatus string `json:"panel_billing_status,omitempty"`
+ PanelBilling *snell.BillingMonthSummary `json:"panel_billing,omitempty"`
 }
 func exists(path string)bool{_,e:=os.Lstat(path);return !os.IsNotExist(e)}
 
@@ -170,4 +172,18 @@ func (l LocalView) healthy()bool{
   }else if n.Writer=="held"{return false}
  }
  return active>0
+}
+
+// Separate on-demand panel statistics from the local checkpoint/outbox.
+// A missing endpoint, unavailable panel or scope denial is never zero.
+func enrichBilling(l *LocalView,path,mode,month string,id int64)error{
+ if id>0{if e:=filterNode(l,id);e!=nil{return e}}
+ if len(l.Nodes)==0{l.PanelBillingStatus="no_nodes";return nil}
+ if len(l.Nodes)>16{l.PanelBillingStatus="select_node";return nil}
+ _,client,e:=configLoad(path,mode);if e!=nil{return e}
+ ids:=make([]int64,0,len(l.Nodes));for _,n:=range l.Nodes{ids=append(ids,n.ID)}
+ ctx,cancel:=context.WithTimeout(context.Background(),6*time.Second);defer cancel()
+ v,e:=client.BillingMonth(ctx,ids,month)
+ if e!=nil{l.PanelBillingStatus="unavailable";return nil}
+ l.PanelBillingStatus="available";l.PanelBilling=&v;return nil
 }

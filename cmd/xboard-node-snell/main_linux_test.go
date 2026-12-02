@@ -119,8 +119,13 @@ func TestM6ExecutableWireAndSettlement(t *testing.T){
  defer wire.Close()
  if _,e=wire.Write([]byte("ping"));e!=nil{t.Fatal(e)}
  data:=make([]byte,4);if _,e=io.ReadFull(wire,data);e!=nil||string(data)!="ping"{t.Fatal("wire echo",e)}
- obs,e:=snellconfig.ReadObservation(c.StateDir,1,11,time.Now())
- if e!=nil||!obs.Listener||obs.Users!=1||obs.Port!=port||obs.PID!=cmd.Process.Pid{t.Fatal("applied runtime observation",obs,e)}
+ deadline:=time.Now().Add(2*time.Second)
+ for{
+  obs,e:=snellconfig.ReadObservation(c.StateDir,1,11,time.Now())
+  if e==nil&&obs.Listener&&obs.Users==1&&obs.Port==port&&obs.PID==cmd.Process.Pid{break}
+  if time.Now().After(deadline){t.Fatal("applied runtime observation",obs,e)}
+  time.Sleep(10*time.Millisecond)
+ }
  // A process with the same accounting directory must fail before binding.
  dup:=exec.CommandContext(ctx,binary,"run","--config",path)
  if e=dup.Run();e==nil{t.Fatal("duplicate accounting writer accepted")}

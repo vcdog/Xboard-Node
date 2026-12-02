@@ -11,10 +11,17 @@ import (
 
 // AccountingSummary contains only bounded aggregate counters. Current
 // generation totals are not lifetime totals or panel-weighted debits.
+type PendingSummary struct{
+ ReportID string `json:"report_id"`
+ Rows int `json:"rows"`
+ Upload uint64 `json:"upload_bytes"`
+ Download uint64 `json:"download_bytes"`
+}
 type AccountingSummary struct{
  CheckpointUpload uint64 `json:"generation_checkpoint_upload_bytes"`
  CheckpointDownload uint64 `json:"generation_checkpoint_download_bytes"`
  PendingReports int `json:"pending_reports"`
+ PendingDetails []PendingSummary `json:"pending_details"`
  PendingUpload uint64 `json:"pending_upload_bytes"`
  PendingDownload uint64 `json:"pending_download_bytes"`
  BlockedGrants int `json:"blocked_grants"`
@@ -46,8 +53,12 @@ func SummarizeAccounting(raw []byte,origin string,scope,node int64)(AccountingSu
  for _,r:=range s.Pending{
   if _,e:=reportDigest(r);e!=nil||r.NodeID!=node||r.Grants==nil||seen[r.ReportID]{return bad()}
   seen[r.ReportID]=true
-  for _,row:=range r.Rows{if !addInspect(&result.PendingUpload,row.Upload)||!addInspect(&result.PendingDownload,row.Download){return bad()}}
+  p:=PendingSummary{ReportID:r.ReportID,Rows:len(r.Rows)}
+  for _,row:=range r.Rows{if !addInspect(&result.PendingUpload,row.Upload)||!addInspect(&result.PendingDownload,row.Download)||
+    !addInspect(&p.Upload,row.Upload)||!addInspect(&p.Download,row.Download){return bad()}}
+  result.PendingDetails=append(result.PendingDetails,p)
  }
+ if result.PendingDetails==nil{result.PendingDetails=[]PendingSummary{}}
  result.PendingReports=len(s.Pending);result.BlockedGrants=len(s.Blocked);result.DrainProofs=len(s.DrainProofs)
  result.QuotaAdmissions=len(s.QuotaAdmissions);result.QuotaClean=s.QuotaClean
  return result,nil

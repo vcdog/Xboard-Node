@@ -54,8 +54,9 @@ const help=`xbctl-snell commands (M6 preview, one installed scope):
   xbctl-snell bind remove-node --panel URL --node-id ID --yes
   xbctl-snell bind remove-machine --panel URL --machine-id ID --yes
   xbctl-snell bind restore --yes
-  xbctl-snell billing status|pending [--output text|json]
-  xbctl-snell billing inspect <node-id> [--output text|json]
+  xbctl-snell billing status [--month YYYY-MM] [--output text|json]
+  xbctl-snell billing pending [--output text|json]
+  xbctl-snell billing inspect <node-id> [--month YYYY-MM] [--output text|json]
   xbctl-snell recovery status|check [--output text|json]
   xbctl-snell upgrade --file PATH --sha256 SHA256
       [--cli-file PATH --cli-sha256 SHA256]
@@ -103,12 +104,21 @@ func serviceMode()(string,error){
  return "",errors.New("invalid installed service mode")
 }
 func inspectAsUser(path,mode string,remote,probe,installed bool)(LocalView,error){
- if os.Geteuid()!=0{return inspect(path,mode,remote,probe,installed)}
+ return inspectAsUserOptions(path,mode,remote,probe,installed,false,"",0)
+}
+func inspectAsUserOptions(path,mode string,remote,probe,installed,billing bool,month string,id int64)(LocalView,error){
+ if os.Geteuid()!=0{
+  l,e:=inspect(path,mode,remote,probe,installed)
+  if e==nil&&billing{e=enrichBilling(&l,path,mode,month,id)}
+  return l,e
+ }
  a:=[]string{"-u",account,"--",cli,"_inspect","--config",path,"--mode",mode}
  if remote{a=append(a,"--remote")}
  if probe{a=append(a,"--probe")}
  if installed{a=append(a,"--installed")}
- b,e:=limitedCommand(15*time.Second,runuser,a...)
+ if billing{a=append(a,"--billing","--month",month,"--billing-id",strconv.FormatInt(id,10))}
+ timeout:=15*time.Second;if billing{timeout=20*time.Second}
+ b,e:=limitedCommand(timeout,runuser,a...)
  if e!=nil{return LocalView{},errors.New("service-owner inspection failed")}
  var l LocalView
  if json.Unmarshal(b,&l)!=nil{return LocalView{},errors.New("invalid inspection response")}
@@ -140,13 +150,16 @@ type StatusView struct{
  Caveat string `json:"caveat"`
 }
 func installedInspect(remote,probe bool)(LocalView,error){
+ return installedInspectOptions(remote,probe,false,"",0)
+}
+func installedInspectOptions(remote,probe,billing bool,month string,id int64)(LocalView,error){
  mode,e:=serviceMode()
  if e!=nil{
   // Non-root service user cannot read root-only service.env; mode is
   // inferred from the same strict decoder. Mutations always check env.
   if os.Geteuid()==0{return LocalView{},e};mode="auto"
  }
- return inspectAsUser(configFile,mode,remote,probe,true)
+ return inspectAsUserOptions(configFile,mode,remote,probe,true,billing,month,id)
 }
 func nodeText(out io.Writer,n NodeView){
  fmt.Fprintf(out,"Node %d  admission=%s  writer=%s  accounting=%s\n",n.ID,n.Admission,n.Writer,n.AccountingState)
@@ -166,6 +179,21 @@ func localText(out io.Writer,l LocalView){
  fmt.Fprintf(out,"Panel inventory: %s\nMachine marker: %s\nState free: %d bytes\n",l.Inventory,l.MachineMarker,l.FreeBytes)
  for _,n:=range l.Nodes{nodeText(out,n)}
  fmt.Fprintln(out,"Checkpoint totals are generation-only raw bytes; panel debits and uncheckpointed crash bytes are not known locally.")
+}
+func billingText(out io.Writer,l LocalView){
+ localText(out,l)
+ for _,n:=range l.Nodes{if n.Accounting!=nil{for _,p:=range n.Accounting.PendingDetails{
+  fmt.Fprintf(out,"Pending report node=%d id=%s rows=%d raw up/down=%d/%d bytes\n",n.ID,p.ReportID,p.Rows,p.Upload,p.Download)
+ }}}
+ if l.PanelBillingStatus!=""{fmt.Fprintln(out,"Panel native monthly statistics:",l.PanelBillingStatus)}
+ if v:=l.PanelBilling;v!=nil{
+  fmt.Fprintf(out,"Month: %s  Zone: %s  Period: [%d,%d)\n",v.Month,v.Timezone,v.PeriodStart,v.PeriodEnd)
+  for _,n:=range v.Nodes{fmt.Fprintf(out,"Node %d  panel native upload/download=%d/%d bytes\n",n.NodeID,n.Upload,n.Download)}
+ }
+}
+func validMonth(m string)bool{
+ if m==""{return true}
+ v,e:=time.Parse("2006-01",m);return e==nil&&v.Year()>=2000&&v.Year()<=2099&&v.Format("2006-01")==m
 }
 func parsePositive(s string)(int64,error){n,e:=strconv.ParseInt(s,10,64);if e!=nil||n<=0{return 0,errors.New("positive ID required")};return n,nil}
 func filterNode(l *LocalView,id int64)error{
@@ -197,8 +225,10 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
   if os.Geteuid()==0{return fail(errors.New("inspection must run as service owner"))}
   f:=flags("inspect");p:=f.String("config",configFile,"");m:=f.String("mode","auto","")
   remote:=f.Bool("remote",false,"");probe:=f.Bool("probe",false,"");installed:=f.Bool("installed",false,"")
-  if badArgs(f,args[1:])||(*probe&&!*remote){return invalid()}
+  billing:=f.Bool("billing",false,"");month:=f.String("month","","");id:=f.Int64("billing-id",0,"")
+  if badArgs(f,args[1:])||(*probe&&!*remote)||*id<0||!validMonth(*month)||!*billing&&(*id!=0||*month!=""){return invalid()}
   l,e:=inspect(*p,*m,*remote,*probe,*installed);if e!=nil{return fail(e)}
+  if *billing{if e=enrichBilling(&l,*p,*m,*month,*id);e!=nil{return fail(e)}}
   if e=jsonOut(out,l);e!=nil{return fail(e)};return 0
  case "version":
   if len(args)!=1{return invalid()}
@@ -242,10 +272,13 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
    if len(rest)==0{return invalid()};var e error;id,e=parsePositive(rest[0]);if e!=nil{return invalid()};rest=rest[1:]
   default:return invalid()
   }
-  f:=flags(op);format:=outputFlag(f);if badArgs(f,rest)||!outputOK(*format){return invalid()}
-  l,e:=installedInspect(group=="instance",false);if e!=nil{return fail(e)}
+  f:=flags(op);format:=outputFlag(f);billing:=group=="billing"&&op!="pending";month:=""
+  if billing{f.StringVar(&month,"month","","")}
+  if badArgs(f,rest)||!outputOK(*format)||!validMonth(month){return invalid()}
+  l,e:=installedInspectOptions(group=="instance"||billing,false,billing,month,id);if e!=nil{return fail(e)}
   if id>0{if e=filterNode(&l,id);e!=nil{return fail(e)}}
-  if *format=="json"{if e=jsonOut(out,l);e!=nil{return fail(e)}}else{localText(out,l)}
+  if *format=="json"{if e=jsonOut(out,l);e!=nil{return fail(e)}}else if group=="billing"{billingText(out,l)}else{localText(out,l)}
+  if billing&&l.PanelBillingStatus!="available"&&l.PanelBillingStatus!="no_nodes"{return 1}
   if group=="recovery"&&op=="check"&&l.recoveryProblem(){return 1}
   if l.StateProblem||group=="instance"&&l.Inventory!="authenticated"{return 1}
   return 0
