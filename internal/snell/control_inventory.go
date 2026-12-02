@@ -36,3 +36,17 @@ func(c *ControlClient) MachineInventory(ctx context.Context,machineID int64)([]i
  }
  return reply.Nodes,nil
 }
+
+// NodeInventory checks admission identity without issuing a snapshot/grant.
+func(c *ControlClient) NodeInventory(ctx context.Context)([]int64,error){
+ if c.nodeID<=0{return nil,errors.New("snell: node inventory client required")}
+ var r struct{
+  ScopeID int64 `json:"scope_id"`
+  Kind string `json:"kind"`
+  Nodes []int64 `json:"nodes"`
+ }
+ if e:=c.post(ctx,"inventory",struct{}{},&r);e!=nil{return nil,e}
+ if r.ScopeID!=c.scopeID||r.Kind!="node"||r.Nodes==nil||len(r.Nodes)>1||
+  (len(r.Nodes)==1&&r.Nodes[0]!=c.nodeID){return nil,errors.New("snell: invalid managed node inventory")}
+ return r.Nodes,nil
+}

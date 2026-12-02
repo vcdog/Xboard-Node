@@ -33,6 +33,7 @@ type ControlClient struct {
  watch bool // explicit advisory WSS invalidation preview
  devices bool // native-compatible device observations
  ingressIP string // explicit restricted private single-node preview
+ runtimeObserver func(RuntimeObservation) // optional, diagnostic only
 }
 
 type SnapshotUser struct {

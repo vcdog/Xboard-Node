@@ -131,7 +131,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
   }
  }()
  exe,e:=os.Executable();if e!=nil{return e}
- tick:=time.NewTicker(c.refresh());defer tick.Stop()
+ tick:=time.NewTicker(c.Refresh());defer tick.Stop()
  for{
   ids,e:=client.MachineInventory(ctx,c.NativeMachineID)
   if ctx.Err()!=nil{return nil}

@@ -39,6 +39,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
  var previous []model.UserSpec
  var lastNonce string
  revoke:=func()error{
+  client.ObserveRuntime(snellcfg.RuntimeObservation{})
   if !s.IsRunning(){return nil}
   _,_,e:=s.UpdateUsers(nil)
   if e!=nil{s.Stop();return e}
@@ -60,7 +61,11 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
    lastNonce=snapshot.Nonce
    if e:=client.IngressReady(ctx,snapshot.Nonce,ids);e!=nil{return e}
   }
-  if afterApply!=nil{return afterApply(snapshot)}
+  if afterApply!=nil{if e:=afterApply(snapshot);e!=nil{return e}}
+  ip:="127.0.0.1";if ingress!=nil{ip=ingress.ListenIP}
+  client.ObserveRuntime(snellcfg.RuntimeObservation{ScopeID:snapshot.ScopeID,NodeID:snapshot.NodeID,
+   Version:snapshot.Version,Mode:snapshot.Mode,ListenIP:ip,Port:snapshot.Port,Users:len(snapshot.Users),
+   Listener:s.IsRunning(),AppliedAt:time.Now().Unix(),ExpiresAt:snapshot.Deadline.Unix()})
   return nil
  }
  apply:=func(snapshot snellcfg.Snapshot)error{
@@ -114,6 +119,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   return applied(snapshot)
  }
  if finish==nil{defer s.Stop()}else{defer finish()}
+ defer client.ObserveRuntime(snellcfg.RuntimeObservation{})
  return client.RunLeaseWithHints(ctx,interval,apply,revoke,hints)
 }
 

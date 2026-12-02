@@ -15,6 +15,8 @@ import (
  "syscall"
 
  "github.com/cedar2025/xboard-node/internal/config"
+ "github.com/cedar2025/xboard-node/internal/snell"
+ "github.com/cedar2025/xboard-node/internal/snellconfig"
  "github.com/cedar2025/xboard-node/internal/kernel/singbox"
 )
 
@@ -56,9 +58,12 @@ func command(args []string,out,stderr io.Writer)int{
   return 0
  }
  if c.Ingress==nil{fmt.Fprintln(out,"Snell Edition M6 loopback preview starting")}else{fmt.Fprintln(out,"Snell Edition M6 restricted private ingress preview starting")}
+ // The observation is diagnostic only. No user IDs, credentials, or
+ // accounting evidence are written to this short-lived file.
+ client=client.WithRuntimeObserver(func(v snell.RuntimeObservation){snellconfig.WriteObservation(c.StateDir,v)})
  box:=singbox.New(config.KernelConfig{Type:"singbox",ConfigDir:c.StateDir,LogLevel:"error"})
- if c.Ingress==nil{e=box.RunM5AccountingLocal(ctx,client,c.StateDir,c.refresh(),c.sample(),c.EnableUDP)
- }else{e=box.RunM6AccountingIngress(ctx,client,c.StateDir,c.refresh(),c.sample(),*c.Ingress)}
+ if c.Ingress==nil{e=box.RunM5AccountingLocal(ctx,client,c.StateDir,c.Refresh(),c.Sample(),c.EnableUDP)
+ }else{e=box.RunM6AccountingIngress(ctx,client,c.StateDir,c.Refresh(),c.Sample(),*c.Ingress)}
  if e!=nil&&!(ctx.Err()!=nil&&onlyCanceled(e)){
   // Do not print arbitrary kernel / HTTP / persisted-state errors containing
   // client credentials. An unsuccessful stop is never reported as clean.
