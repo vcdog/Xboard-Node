@@ -38,6 +38,7 @@ type SnapshotUser struct {
  DeviceLimit int `json:"device_limit"`
  GrantID string `json:"grant_id,omitempty"`
  QuotaRawLimit int64 `json:"quota_raw_limit,omitempty"`
+ QuotaBaseUsed int64 `json:"-"`
  AccountingSlot int `json:"-"`
  AuthName string `json:"-"`
 }

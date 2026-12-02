@@ -98,6 +98,7 @@ type UserSpec struct {
 	SnellAuthName string
 	SnellAccountingSlot int
 	SnellQuotaRawLimit int64 `json:"-"`
+	SnellQuotaBaseUsed int64 `json:"-"`
 }
 
 func (n *NodeSpec) GetProxyProtocol() bool {

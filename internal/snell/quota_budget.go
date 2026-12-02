@@ -12,6 +12,7 @@ import (
 type QuotaBudget struct{
  mu sync.Mutex
  limit,used,held int64
+ baseUsed int64
  poisoned bool
 }
 type QuotaPermit struct{
@@ -20,9 +21,13 @@ type QuotaPermit struct{
  finished bool // protected by budget.mu
 }
 func NewQuotaBudget(rawLimit int64)(*QuotaBudget,error){
- if rawLimit<=0{return nil,errors.New("invalid quota limit")}
- return &QuotaBudget{limit:rawLimit},nil
+ return NewQuotaBudgetAt(rawLimit,0)
 }
+func NewQuotaBudgetAt(rawLimit,used int64)(*QuotaBudget,error){
+ if rawLimit<=0||used<0||used>rawLimit{return nil,errors.New("invalid quota limit or baseline")}
+ return &QuotaBudget{limit:rawLimit,used:used,baseUsed:used},nil
+}
+func(b *QuotaBudget) BaseUsed()int64{return b.baseUsed}
 func(b *QuotaBudget) RaiseLimit(rawLimit int64)error{
  b.mu.Lock();defer b.mu.Unlock()
  if rawLimit<b.limit{return errors.New("quota limit regressed")}
@@ -69,7 +74,7 @@ func(p *QuotaPermit) MarkUncertain(){
 }
 func(b *QuotaBudget) ProvenUsage(raw int64)bool{
  b.mu.Lock();defer b.mu.Unlock()
- return !b.poisoned&&b.held==0&&raw>=0&&raw==b.used
+ return !b.poisoned&&b.held==0&&raw>=0&&raw==b.used-b.baseUsed
 }
 
 func(b *QuotaBudget) Poisoned()bool{b.mu.Lock();defer b.mu.Unlock();return b.poisoned}

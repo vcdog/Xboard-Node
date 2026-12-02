@@ -38,8 +38,8 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 	slots:=map[int]bool{}
 	for _,u:=range users{
 		if n.SnellPreview.QuotaReservation{
-			if u.SnellQuotaRawLimit<=0||u.SnellAccountingSlot<=0{return snellcfg.PSKInbound{},errors.New("snell: quota mode requires a bounded accounting slot")}
-		}else if u.SnellQuotaRawLimit!=0{return snellcfg.PSKInbound{},errors.New("snell: unexpected quota limit")}
+			if u.SnellQuotaRawLimit<=0||u.SnellAccountingSlot<=0||u.SnellQuotaBaseUsed<0||u.SnellQuotaBaseUsed>u.SnellQuotaRawLimit{return snellcfg.PSKInbound{},errors.New("snell: quota mode requires a bounded accounting slot")}
+		}else if u.SnellQuotaRawLimit!=0||u.SnellQuotaBaseUsed!=0{return snellcfg.PSKInbound{},errors.New("snell: unexpected quota limit")}
 		if u.SnellAuthName==""&&u.SnellAccountingSlot==0{continue}
 		if u.SnellAccountingSlot<=0||u.SnellAuthName!="billing-slot-"+strconv.Itoa(u.SnellAccountingSlot)||slots[u.SnellAccountingSlot]{
 			return snellcfg.PSKInbound{},errors.New("snell: invalid billing counter slot")

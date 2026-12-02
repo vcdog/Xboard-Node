@@ -18,20 +18,21 @@ func(t *ConnTracker)installSnellQuotaUsers(users []model.UserSpec)error{
  required:=t.snellQuotaRequired.Load()
  for _,u:=range users{
   if !required{
-   if u.SnellQuotaRawLimit!=0{return errors.New("snell: unexpected quota grant")}
+   if u.SnellQuotaRawLimit!=0||u.SnellQuotaBaseUsed!=0{return errors.New("snell: unexpected quota grant")}
    continue
   }
-  if u.SnellAccountingSlot<=0||u.SnellAuthName==""||u.SnellQuotaRawLimit<=0{
+  if u.SnellAccountingSlot<=0||u.SnellAuthName==""||u.SnellQuotaRawLimit<=0||u.SnellQuotaBaseUsed<0||u.SnellQuotaBaseUsed>u.SnellQuotaRawLimit{
    return errors.New("snell: missing quota grant")
   }
   us:=t.users[u.SnellAccountingSlot]
   if us==nil{us=&userStats{ips:make(map[string]int)};t.users[u.SnellAccountingSlot]=us}
   if us.snellIO.isSealed(){return errors.New("snell: cannot readmit sealed quota grant")}
   if old:=us.snellQuota.Load();old!=nil{
+   if old.BaseUsed()!=u.SnellQuotaBaseUsed{return errors.New("snell: quota baseline changed")}
    if err:=old.RaiseLimit(u.SnellQuotaRawLimit);err!=nil{return err}
   }else{
    if us.upload.Load()!=0||us.download.Load()!=0{return errors.New("snell: unreserved slot has usage")}
-   q,err:=snellcfg.NewQuotaBudget(u.SnellQuotaRawLimit);if err!=nil{return err}
+   q,err:=snellcfg.NewQuotaBudgetAt(u.SnellQuotaRawLimit,u.SnellQuotaBaseUsed);if err!=nil{return err}
    us.snellQuota.Store(q)
   }
  }
@@ -74,4 +75,25 @@ func(t *ConnTracker)snellQuotaPoisoned(slot int)bool{
  t.usersMu.RLock();defer t.usersMu.RUnlock()
  u:=t.users[slot];if u==nil{return false}
  q:=u.snellQuota.Load();return q!=nil&&q.Poisoned()
+}
+
+// Terminal-only: seal all slots and clear the route identity map before
+// closing the box. No new operation may enter even during transport close.
+func(t *ConnTracker)sealAllQuotaSlots(){
+ t.usersMu.Lock();defer t.usersMu.Unlock()
+ for _,u:=range t.users{u.snellIO.seal()}
+ t.uuidMap=map[string]int{}
+}
+func(t *ConnTracker)finalQuotaUsage()(map[int]int64,bool){
+ t.usersMu.RLock();defer t.usersMu.RUnlock()
+ if len(t.uuidMap)!=0{return nil,false}
+ out:=map[int]int64{}
+ for slot,u:=range t.users{
+  q:=u.snellQuota.Load()
+  if q==nil||!u.snellIO.quiescent(){return nil,false}
+  up,down:=u.upload.Load(),u.download.Load()
+  if up<0||down<0||up>int64(^uint64(0)>>1)-down||!q.ProvenUsage(up+down){return nil,false}
+  out[slot]=up+down
+ }
+ return out,true
 }

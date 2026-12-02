@@ -35,6 +35,8 @@ type accountingState struct{
  // not a claim that the entire previous process shut down cleanly.
  DrainProofs map[string]int64 `json:"drain_proofs,omitempty"`
  QuotaAdmissions map[string]quotaAdmission `json:"quota_admissions,omitempty"`
+ QuotaInstance string `json:"quota_instance,omitempty"`
+ QuotaClean bool `json:"quota_clean,omitempty"`
 }
 
 // AccountingReporter owns one private state directory and one tracker
@@ -53,6 +55,8 @@ type AccountingReporter struct{
  // Existing state may have uncheckpointed usage from a previous process.
  // Only durable grant-specific drain proofs can survive reopening.
  fresh bool
+ resumedQuota bool // only a consumed clean checkpoint may resume old owner
+ pausedQuota bool // terminal; no more capture/admission after proof
 }
 
 func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporter,error){
@@ -81,11 +85,13 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
  for grant,uid:=range st.DrainProofs{
   if uid<=0||!controlTokenPattern.MatchString(grant)||st.Blocked[grant]!=uid{a.Close();return nil,errors.New("snell: invalid persisted drain proof")}
  }
- if len(st.QuotaAdmissions)>maxBlockedGrants||(!client.quotaReservation&&len(st.QuotaAdmissions)>0){
+ if st.QuotaInstance!=""&&!reportIDPattern.MatchString(st.QuotaInstance){a.Close();return nil,errors.New("snell: invalid quota instance")}
+ if st.QuotaClean&&(st.QuotaInstance==""||len(st.Pending)!=0){a.Close();return nil,errors.New("snell: invalid clean quota checkpoint")}
+ if len(st.QuotaAdmissions)>maxBlockedGrants||(!client.quotaReservation&&(len(st.QuotaAdmissions)>0||st.QuotaInstance!=""||st.QuotaClean)){
   a.Close();return nil,errors.New("snell: quota admission state requires reservation mode")
  }
  for grant,admission:=range st.QuotaAdmissions{
-  if !controlTokenPattern.MatchString(grant)||admission.UserID<=0||admission.RawLimit<=0||!reportIDPattern.MatchString(admission.Generation){
+  if !controlTokenPattern.MatchString(grant)||admission.UserID<=0||admission.RawLimit<=0||admission.RawUsed<0||admission.RawUsed>admission.RawLimit||!reportIDPattern.MatchString(admission.Generation){
    a.Close();return nil,errors.New("snell: invalid persisted quota admission")
   }
  }
@@ -197,7 +203,14 @@ func(a *AccountingReporter)Begin(ctx context.Context)error{
  if a.begun{return errors.New("snell: tracker generation already started")}
  id,err:=randomID();if err!=nil{return err}
  next:=a.state;next.Generation=id;next.Totals=map[int64][2]int64{}
+ resume:=a.client.quotaReservation&&next.QuotaClean
+ if a.client.quotaReservation{
+  if !resume{next.QuotaInstance=id}
+  // Consume clean evidence BEFORE a listener or HTTP snapshot may be used.
+  next.QuotaClean=false
+ }
  if err=a.save(next);err!=nil{return err}
+ a.resumedQuota=resume
  a.begun=true
  return nil
 }
@@ -223,7 +236,7 @@ func(a *AccountingReporter)CaptureEpochs(totals map[int][2]int64,bindings map[in
 }
 func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]string,bindings map[int]AccountingBinding,limit int)error{
  a.mu.Lock();defer a.mu.Unlock()
- if !a.begun||a.poisoned||a.lock==nil{return errors.New("snell: accounting generation unavailable")}
+ if !a.begun||a.poisoned||a.lock==nil||a.pausedQuota{return errors.New("snell: accounting generation unavailable")}
  current:=make(map[int64][2]int64,len(totals))
  for uid,v:=range totals{if uid<=0||v[0]<0||v[1]<0{return errors.New("snell: invalid counters")};current[int64(uid)]=v}
  for uid,v:=range a.state.Totals{n:=current[uid];if n[0]<v[0]||n[1]<v[1]{return errors.New("snell: counters regressed")}}
@@ -279,7 +292,8 @@ func(a *AccountingReporter) RecordResetDrainProof(uid int64,grant string)error{
   return errors.New("snell: drain proof writer unavailable")
  }
  if a.state.DrainProofs[grant]==uid{return nil}
- if !a.fresh{return errors.New("snell: prior process traffic has no proven final checkpoint")}
+ if !a.fresh&&!a.resumedQuota{return errors.New("snell: prior process traffic has no proven final checkpoint")}
+ if a.client.quotaReservation{v,ok:=a.state.QuotaAdmissions[grant];if !ok||v.UserID!=uid||v.Generation!=a.state.Generation{return errors.New("snell: no active quota admission for drain proof")}}
  next:=a.state;next.DrainProofs=copyBlocked(a.state.DrainProofs)
  if err:=addBlocked(next.DrainProofs,uid,grant);err!=nil{return err}
  return a.save(next)
@@ -297,5 +311,5 @@ func(a *AccountingReporter) CanConfirmResetDrain(uid int64,grant string)bool{
 
 func(a *AccountingReporter) ResetDrainProofWritable()bool{
  a.mu.Lock();defer a.mu.Unlock()
- return a.client.resetDrain&&a.fresh&&a.begun&&!a.poisoned&&a.lock!=nil
+ return a.client.resetDrain&&(a.fresh||a.resumedQuota)&&a.begun&&!a.poisoned&&a.lock!=nil&&!a.pausedQuota
 }

@@ -35,6 +35,9 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
   if client.IsResetDrainPreview(){
    ct:=s.connTrackerSafe()
    for _,t:=range *snapshot.DrainTargets{
+    if client.IsQuotaReservationPreview()&&!t.Acked&&!t.Conflicted{
+     if e:=reporter.ProvePausedQuotaGrant(t.UserID,t.GrantID);e!=nil{return e}
+    }
     slot,known:=slots[t.GrantID]
     if !known{continue} // no assertion about an unobserved/prior grant
     if bindings[slot].UserID!=t.UserID{return errors.New("snell: drain grant binding mismatch")}
@@ -56,6 +59,8 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
      if errors.Is(e,snellcfg.ErrQuotaRecoveryRequired){continue}
      return e
     }
+    base,e:=reporter.QuotaAdmissionBase(u.ID,u.GrantID);if e!=nil{return e}
+    u.QuotaBaseUsed=base
     eligible=append(eligible,u)
    }
    snapshot.Users=eligible
@@ -146,9 +151,37 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
   cancel()
   collectErr:=errors.Join(<-done,<-done)
   ct:=s.connTrackerSafe()
+  quota:=client.IsQuotaReservationPreview()
+  if quota&&ct!=nil{ct.sealAllQuotaSlots()}
   s.Stop() // revoke/close and best-effort drain before final capture
+  var final map[string]snellcfg.QuotaFinalUsage
+  proven:=!quota
+  if quota{
+   final=map[string]snellcfg.QuotaFinalUsage{}
+   if ct==nil{proven=true}else{
+    deadline:=time.Now().Add(2*time.Second)
+    for{
+     usage,ok:=ct.finalQuotaUsage()
+     if ok{
+      proven=true
+      for slot,n:=range usage{
+       b,exists:=bindings[slot];if !exists{proven=false;break}
+       final[b.GrantID]=snellcfg.QuotaFinalUsage{Slot:slot,UserID:b.UserID,RawDelta:n}
+      }
+      break
+     }
+     if !time.Now().Before(deadline){break}
+     time.Sleep(10*time.Millisecond)
+    }
+   }
+  }
   finalErr:=capture(ct,true)
   if finalErr==nil{flushCtx,stop:=context.WithTimeout(context.Background(),5*time.Second);finalErr=reporter.Drain(flushCtx);stop()}
+  if quota&&proven&&ctx.Err()!=nil&&collectErr==nil&&finalErr==nil{
+   finalErr=reporter.MarkQuotaClean(final)
+  }else if quota&&!proven{
+   finalErr=errors.Join(finalErr,errors.New("snell: final quota usage not proven; restart recovery required"))
+  }
   retErr=errors.Join(retErr,collectErr,finalErr)
  }
  // runM5Local invokes finish only after checking it owns a stopped box.
