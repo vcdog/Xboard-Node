@@ -30,3 +30,9 @@ if [[ "${XSE_HTTP_CI:-0}" == "1" && -n "${XSE_HTTP_FIXTURE:-}" ]]; then
 fi
 go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=120s -v -run '^TestSnellPreview' ./internal/kernel/singbox
 go test -mod=mod -tags=xboard_snell_preview -count=1 ./internal/snell ./internal/kernel/singbox
+
+# Independent M6 executable is an additional build, not a replacement for
+# the original node binary. Only available with explicit preview tag.
+go build -mod=mod -tags=xboard_snell_preview -trimpath -ldflags "-X main.buildRevision=$(git -C "$root" rev-parse HEAD)" -o "$tmp/xboard-node-snell" ./cmd/xboard-node-snell
+"$tmp/xboard-node-snell" version
+XSE_M6_TEST_BINARY="$tmp/xboard-node-snell" go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=90s -v ./cmd/xboard-node-snell
