@@ -18,6 +18,7 @@ import (
 // No production CLI/dispatcher is registered.
 func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,udp bool)(retErr error){
  if client==nil||s.IsRunning()||sample<100*time.Millisecond||sample>5*time.Second{return errors.New("snell: invalid local accounting runner")}
+ if client.IsDeviceSyncPreview()&&(!client.IsIsolationPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview()){return errors.New("snell: devices require native-compatible isolated accounting")}
  reporter,err:=snellcfg.OpenAccountingReporter(client,dir);if err!=nil{return err}
  defer reporter.Close()
  if err=reporter.Begin(ctx);err!=nil{return err}
@@ -83,7 +84,18 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  // Failure of either worker stops authorization and retains staged reports.
  done:=make(chan error,2)
  wake:=make(chan struct{},1)
+ deviceWake:=make(chan struct{},1)
+ var deviceDone chan struct{}
+ if client.IsDeviceSyncPreview(){
+  deviceDone=make(chan struct{})
+  go func(){defer close(deviceDone);s.runSnellDeviceSync(runCtx,client,func()map[int]snellcfg.AccountingBinding{
+   grantMu.Lock();defer grantMu.Unlock()
+   copy:=make(map[int]snellcfg.AccountingBinding,len(bindings));for k,v:=range bindings{copy[k]=v};return copy
+  },deviceWake)}()
+  defer func(){cancel();<-deviceDone}()
+ }
  afterApply:=func(snapshot snellcfg.Snapshot)error{
+  if client.IsDeviceSyncPreview(){select{case deviceWake<-struct{}{}:default:}}
   if !client.IsResetDrainPreview(){return nil}
   candidates:=[]snellcfg.DrainTarget{}
   newlySealed:=[]snellcfg.DrainTarget{}
@@ -150,6 +162,7 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
  finish:=func(){
   cancel()
   collectErr:=errors.Join(<-done,<-done)
+  if deviceDone!=nil{<-deviceDone}
   ct:=s.connTrackerSafe()
   quota:=client.IsQuotaReservationPreview()
   if quota&&ct!=nil{ct.sealAllQuotaSlots()}

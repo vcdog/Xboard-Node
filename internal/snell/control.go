@@ -31,6 +31,7 @@ type ControlClient struct {
  quotaReservation bool
  quotaInstance string // bound to fsynced accounting generation
  watch bool // explicit advisory WSS invalidation preview
+ devices bool // native-compatible device observations
 }
 
 type SnapshotUser struct {
