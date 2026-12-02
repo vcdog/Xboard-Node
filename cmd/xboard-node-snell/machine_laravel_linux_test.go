@@ -31,6 +31,10 @@ import (
 // Full product boundary: 16 real child processes, real Laravel admission,
 // independent Snell wire and settlement, API rate budget, disable/re-enable,
 // and graceful supervisor shutdown. Only the disposable CI fixture is used.
+type synchronizedBuffer struct{mu sync.Mutex; buffer bytes.Buffer}
+func(b *synchronizedBuffer) Write(p []byte)(int,error){b.mu.Lock();defer b.mu.Unlock();return b.buffer.Write(p)}
+func(b *synchronizedBuffer) String()string{b.mu.Lock();defer b.mu.Unlock();return b.buffer.String()}
+
 type machineReportNodeContextKey struct{}
 type machineSnapshotNodeContextKey struct{}
 
@@ -56,10 +60,16 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  snapshots:=map[int64]snell.Snapshot{}
  requests:=map[string]int{}
  statuses:=map[string]map[int]int{}
+ rateLimitDetails:=[]string{}
  proxy.ModifyResponse=func(resp *http.Response)error{
   path:="";if resp.Request!=nil&&resp.Request.URL!=nil{path=resp.Request.URL.Path}
   mu.Lock();defer mu.Unlock()
   if statuses[path]==nil{statuses[path]=map[int]int{}};statuses[path][resp.StatusCode]++
+  if resp.StatusCode==http.StatusTooManyRequests{
+   body,_:=io.ReadAll(io.LimitReader(resp.Body,4097));_ = resp.Body.Close()
+   resp.Body=io.NopCloser(bytes.NewReader(body))
+   rateLimitDetails=append(rateLimitDetails,fmt.Sprintf("%s limit=%s remaining=%s retry-after=%s body=%q",path,resp.Header.Get("X-RateLimit-Limit"),resp.Header.Get("X-RateLimit-Remaining"),resp.Header.Get("Retry-After"),string(body)))
+  }
   if path=="/api/v2/server/snell/native/snapshot"&&resp.StatusCode==http.StatusOK&&resp.Request!=nil{
    if nodeID,ok:=resp.Request.Context().Value(machineSnapshotNodeContextKey{}).(int64);ok{
     body,e:=io.ReadAll(io.LimitReader(resp.Body,1048577));if e!=nil||len(body)>1048576{return fmt.Errorf("invalid snapshot response body")};resp.Body.Close()
@@ -168,7 +178,7 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  target,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer target.Close()
  go func(){for{conn,e:=target.Accept();if e!=nil{return};go func(){defer conn.Close();_,_=io.Copy(conn,conn)}()}}()
  cmd:=exec.CommandContext(ctx,binary,"machine-run","--config",path)
- var output bytes.Buffer;cmd.Stdout=&output;cmd.Stderr=&output
+ var output synchronizedBuffer;cmd.Stdout=&output;cmd.Stderr=&output
  if e=cmd.Start();e!=nil{t.Fatal(e)}
  done:=make(chan error,1);go func(){done<-cmd.Wait()}()
  stopped:=false
@@ -208,8 +218,8 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
    stateDir:=filepath.Join(c.StateDir,"node-"+fmt.Sprint(id))
    _,runtimeErr:=os.Stat(filepath.Join(stateDir,"runtime-status.json"))
    _,accountingErr:=os.Stat(filepath.Join(stateDir,"traffic-state.json"))
-   t.Fatalf("Machine listener unavailable for node %d port %d: %v; snapshots=%d settlements=%v requests=%v statuses=%v runtime=%t accounting=%t supervisor=%s",
-    id,ports[id],e,snapshotCount,settled,requestCount,statusCount,runtimeErr==nil,accountingErr==nil,output.String())
+   t.Fatalf("Machine listener unavailable for node %d port %d: %v; snapshots=%d settlements=%v requests=%v statuses=%v runtime=%t accounting=%t rate_limit_details=%v supervisor=%s",
+    id,ports[id],e,snapshotCount,settled,requestCount,statusCount,runtimeErr==nil,accountingErr==nil,rateLimitDetails,output.String())
   }
   defer raw.Close();_ = raw.SetDeadline(time.Now().Add(5*time.Second))
   client,e:=snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(psk),Mode:snellv6.ModeDefault});if e!=nil{t.Fatal(e)}
