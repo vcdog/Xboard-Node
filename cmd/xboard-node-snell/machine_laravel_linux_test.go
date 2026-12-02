@@ -199,7 +199,17 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
   psk:=psks[id]
   raw,e:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[id])),2*time.Second);if e!=nil{
    select{case supervisorErr:=<-done:stopped=true;t.Fatalf("Machine supervisor exited before node %d wire: %v; %s",id,supervisorErr,output.String());default:}
-   t.Fatalf("Machine listener unavailable for node %d port %d: %v",id,ports[id],e)
+   mu.Lock()
+   snapshotCount:=len(snapshots)
+   settled:=make(map[int64]int,len(settledReports));for nodeID,count:=range settledReports{settled[nodeID]=count}
+   requestCount:=make(map[string]int,len(requests));for route,count:=range requests{requestCount[route]=count}
+   statusCount:=make(map[string]map[int]int,len(statuses));for route,codes:=range statuses{v:=map[int]int{};for code,count:=range codes{v[code]=count};statusCount[route]=v}
+   mu.Unlock()
+   stateDir:=filepath.Join(c.StateDir,"node-"+fmt.Sprint(id))
+   _,runtimeErr:=os.Stat(filepath.Join(stateDir,"runtime-status.json"))
+   _,accountingErr:=os.Stat(filepath.Join(stateDir,"traffic-state.json"))
+   t.Fatalf("Machine listener unavailable for node %d port %d: %v; snapshots=%d settlements=%v requests=%v statuses=%v runtime=%t accounting=%t supervisor=%s",
+    id,ports[id],e,snapshotCount,settled,requestCount,statusCount,runtimeErr==nil,accountingErr==nil,output.String())
   }
   defer raw.Close();_ = raw.SetDeadline(time.Now().Add(5*time.Second))
   client,e:=snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(psk),Mode:snellv6.ModeDefault});if e!=nil{t.Fatal(e)}

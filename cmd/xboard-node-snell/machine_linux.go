@@ -13,6 +13,8 @@ import (
  "path/filepath"
  "runtime"
  "strconv"
+ "strings"
+ "sync"
  "syscall"
  "time"
 
@@ -24,11 +26,38 @@ const machineMarker=".machine-recovery-required"
 const machineStopTimeout=25*time.Second
 const machineStartStagger=250*time.Millisecond
 
+type childDiagnostic struct {
+ mu sync.Mutex
+ data []byte
+}
+func(d *childDiagnostic) Write(p []byte)(int,error){
+ d.mu.Lock();defer d.mu.Unlock()
+ const limit=2048
+ if len(d.data)<limit{
+  n:=min(len(p),limit-len(d.data))
+  d.data=append(d.data,p[:n]...)
+ }
+ return len(p),nil
+}
+func(d *childDiagnostic) String()string{
+ d.mu.Lock();defer d.mu.Unlock()
+ value:=strings.TrimSpace(string(d.data))
+ fields:=strings.Fields(value)
+ for i,v:=range fields{
+  if len(v)>=32{
+   hexOnly:=true
+   for _,c:=range v{if !(c>='0'&&c<='9'||c>='a'&&c<='f'||c>='A'&&c<='F'){hexOnly=false;break}}
+   if hexOnly{fields[i]="[redacted]"}
+  }
+ }
+ return strings.Join(fields," ")
+}
 type machineChild struct{
  id int64
  cmd *exec.Cmd
  done chan struct{}
  err error // written before closing done
+ diagnostic *childDiagnostic
 }
 
 func syncDir(path string)error{
@@ -74,11 +103,12 @@ func startMachineChild(ctx context.Context,exe string,c settings,id int64,events
  select{case <-ctx.Done():timer.Stop();return nil,ctx.Err();case <-timer.C:}
  path,e:=childConfig(c,id);if e!=nil{return nil,e}
  cmd:=exec.Command(exe,"run","--config",path)
- // Never send tokens as argv or inherit a child's uncontrolled log output.
- // The child already emits generic errors; supervisor logs identity only.
- cmd.Stdout=io.Discard;cmd.Stderr=io.Discard
+ // Never send tokens as argv. Child stderr is captured in a bounded,
+ // memory-only diagnostic buffer and emitted only after an unexpected exit.
+ diagnostic:=&childDiagnostic{}
+ cmd.Stdout=io.Discard;cmd.Stderr=diagnostic
  cmd.SysProcAttr=&syscall.SysProcAttr{Pdeathsig:syscall.SIGTERM}
- child:=&machineChild{id:id,cmd:cmd,done:make(chan struct{})}
+ child:=&machineChild{id:id,cmd:cmd,done:make(chan struct{}),diagnostic:diagnostic}
  if e=cmd.Start();e!=nil{return nil,e}
  go func(){child.err=cmd.Wait();close(child.done);events<-child}()
  fmt.Fprintf(out,"machine node %d started (not listener readiness)\n",id)
@@ -107,7 +137,12 @@ func stopMachineChildren(children map[int64]*machineChild,ids []int64,out io.Wri
    result=errors.Join(result,fmt.Errorf("node %d stop timeout",id))
   }
   timer.Stop()
-  if child.err!=nil{result=errors.Join(result,fmt.Errorf("node %d settlement or process failed",id))}
+  if child.err!=nil{
+   detail:=child.diagnostic.String()
+   if detail!=""{fmt.Fprintf(out,"machine node %d diagnostic: %s
+",id,detail)}
+   result=errors.Join(result,fmt.Errorf("node %d settlement or process failed",id))
+  }
   delete(children,id)
   fmt.Fprintf(out,"machine node %d exited\n",id)
  }
