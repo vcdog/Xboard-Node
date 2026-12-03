@@ -109,14 +109,15 @@ func serviceAction(op string,out,errOut io.Writer)error{
  if op=="start"&&s.Active=="active"{fmt.Fprintln(out,"Edition already active.");return nil}
  if op=="enable"&&s.Active=="active"{
   if exists(confDir+"/.upgrade-in-progress"){return errors.New("interrupted installation requires review")}
-  if _,e:=installedInspect(false,false);e!=nil{return e}
+  l,e:=installedInspect(false,false);if e!=nil{return e}
+  if l.MachineMarker=="recovery_required"||l.MachineMarker=="unknown"||l.StateProblem||l.watermarkProblem(){return errors.New("recovery evidence requires review; no service enable")}
   return stream(out,errOut,systemctl,op,unit)
  }
  if e=inactive();e!=nil{return e}
  if exists(confDir+"/.upgrade-in-progress"){return errors.New("interrupted installation requires review")}
  l,e:=installedInspect(false,false);if e!=nil{return e}
- if l.MachineMarker=="recovery_required"||l.MachineMarker=="unknown"||l.StateProblem{
-  return errors.New("recovery evidence requires review; no automatic start")
+ if l.MachineMarker=="recovery_required"||l.MachineMarker=="unknown"||l.StateProblem||l.watermarkProblem(){
+  return errors.New("recovery evidence or unbounded accounting window requires review; no automatic start")
  }
  for _,n:=range l.Nodes{if n.Writer=="held"||n.Writer=="unknown"{return errors.New("accounting writer active or unknown")}}
  // A pending durable report may be retried by the normal runtime; never

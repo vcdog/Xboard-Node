@@ -119,7 +119,8 @@ for mode in node machine; do
     test "$(systemctl show "$unit" -p ActiveState --value)" = inactive
     test "$(systemctl is-enabled "$unit" || true)" = disabled
     "$cli" config check
-    "$cli" recovery check
+    refuse "$cli" recovery check
+    refuse "$cli" start
     "$cli" billing pending --output json >/dev/null
     # Cross-generation rollback must not silently restore the Shell.
     refuse "$cli" rollback

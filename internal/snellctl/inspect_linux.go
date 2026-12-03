@@ -155,16 +155,21 @@ func inspect(path,mode string,remote,probe,installed bool)(LocalView,error){
  return result,nil
 }
 
-func (l LocalView) recoveryProblem()bool{
- if l.StateProblem||l.MachineMarker=="recovery_required"||l.MachineMarker=="unknown"{return true}
+func (l LocalView) watermarkProblem()bool{
  for _,n:=range l.Nodes{
-  if n.Accounting!=nil&&(n.Accounting.PendingReports>0||n.Accounting.BlockedGrants>0||n.Accounting.QuotaAdmissions>0){return true}
   if n.AccountingState=="checkpoint_read"&&n.Accounting!=nil{
    if !n.Accounting.CheckpointWatermarkKnown{return true}
    if _,sameBoot,err:=snell.AccountingCheckpointAge(*n.Accounting);err!=nil||!sameBoot{return true}
   }
  }
  return false
+}
+func (l LocalView) recoveryProblem()bool{
+ if l.StateProblem||l.MachineMarker=="recovery_required"||l.MachineMarker=="unknown"{return true}
+ for _,n:=range l.Nodes{
+  if n.Accounting!=nil&&(n.Accounting.PendingReports>0||n.Accounting.BlockedGrants>0||n.Accounting.QuotaAdmissions>0){return true}
+ }
+ return l.watermarkProblem()
 }
 func (l LocalView) healthy()bool{
  if l.recoveryProblem()||l.Inventory!="authenticated"||l.FreeBytes==0{return false}
@@ -196,7 +201,10 @@ func enrichBilling(l *LocalView,path,mode,month string,id int64)error{
 // A clean check is not proof that no bytes were lost before checkpointing.
 func (l LocalView) cleanForMigration()error{
  bad:=errors.New("legacy accounting needs review before migration")
- if l.recoveryProblem()||l.MachineMarker=="active_run"||l.FreeBytes==0{return bad}
+ // Migration copies and preserves old state while leaving the service
+ // stopped. A missing/previous-boot watermark is allowed through this
+ // preservation-only gate, but the new service start gate will refuse it.
+ if l.StateProblem||l.MachineMarker=="active_run"||l.MachineMarker=="recovery_required"||l.MachineMarker=="unknown"||l.FreeBytes==0{return bad}
  if l.Config.Mode=="machine"{
   for _,name:=range []string{"traffic-state.json","pending.json",".accounting.lock"}{
    if exists(filepath.Join(l.Config.StateDir,name)){return bad}
@@ -213,7 +221,7 @@ func (l LocalView) cleanForMigration()error{
  for _,n:=range l.Nodes{
   if n.Writer!="idle"&&n.Writer!="absent"{return bad}
   if n.Runtime!=nil{return bad}
-  if a:=n.Accounting;a!=nil&&(a.DrainProofs>0||a.QuotaClean||a.QuotaInstancePresent){return bad}
+  if a:=n.Accounting;a!=nil&&(a.PendingReports>0||a.BlockedGrants>0||a.QuotaAdmissions>0||a.DrainProofs>0||a.QuotaClean||a.QuotaInstancePresent){return bad}
  }
  return nil
 }

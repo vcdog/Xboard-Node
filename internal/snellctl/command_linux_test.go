@@ -76,3 +76,25 @@ func TestRecoveryProblemRequiresKnownSameBootCaptureWatermark(t *testing.T) {
 		t.Fatal("legacy checkpoint without watermark must require recovery review")
 	}
 }
+
+
+func TestUnknownWatermarkAllowsPreservationMigrationButBlocksRuntime(t *testing.T) {
+	l := LocalView{
+		Config: ConfigView{Mode: "node", StateDir: t.TempDir()},
+		FreeBytes: 1, MachineMarker: "not_applicable",
+		Nodes: []NodeView{{
+			ID: 11, Writer: "idle", AccountingState: "checkpoint_read",
+			Accounting: &snell.AccountingSummary{},
+		}},
+	}
+	if !l.watermarkProblem() || !l.recoveryProblem() {
+		t.Fatal("unknown checkpoint watermark must block runtime recovery/start")
+	}
+	if err := l.cleanForMigration(); err != nil {
+		t.Fatal("preservation-only migration should retain stopped legacy state for later review", err)
+	}
+	l.Nodes[0].Accounting.PendingReports = 1
+	if err := l.cleanForMigration(); err == nil {
+		t.Fatal("migration accepted pending reports")
+	}
+}
