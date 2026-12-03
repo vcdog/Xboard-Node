@@ -351,9 +351,9 @@ func TestMachineRecoveryHoldsAllChildLocksDuringReplay(t *testing.T) {
 	defer panel.Close()
 	_, c := machineRecoveryTestParent(t, panel)
 	_, _ = machineRecoveryTestChild(t, c, 11, true)
+	secondMu.Lock()
 	_, secondClient = machineRecoveryTestChild(t, c, 12, false)
 	secondDir = filepath.Join(c.StateDir, "node-12")
-	secondMu.Lock()
 	secondMu.Unlock()
 	machineRecoveryTestMarkUnclean(t, c)
 
