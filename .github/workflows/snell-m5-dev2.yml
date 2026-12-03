@@ -100,10 +100,4 @@ jobs:
             echo "UAT tag $tag already exists; refusing to replace an immutable candidate."
             exit 1
           fi
-          gh release create "$tag" \\
-            "$RUNNER_TEMP/xboard-node-snell-linux-amd64.zip" \\
-            "$RUNNER_TEMP/xboard-node-snell-linux-arm64.zip" \\
-            --target "$GITHUB_SHA" \\
-            --title "M6.9 UAT candidate R2.5.3" \\
-            --notes "Isolated UAT candidate only. Not production-ready. Node commit: $GITHUB_SHA. ARM64 is cross-build verified only." \\
-            --prerelease
+          gh release create "$tag" "$RUNNER_TEMP/xboard-node-snell-linux-amd64.zip" "$RUNNER_TEMP/xboard-node-snell-linux-arm64.zip" --target "$GITHUB_SHA" --title "M6.9 UAT candidate R2.5.3" --notes "Isolated UAT candidate only. Not production-ready. Node commit: $GITHUB_SHA. ARM64 is cross-build verified only." --prerelease
