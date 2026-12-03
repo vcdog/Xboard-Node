@@ -58,6 +58,7 @@ const help=`xbctl-snell commands (M6 preview, one installed scope):
   xbctl-snell billing pending [--output text|json]
   xbctl-snell billing inspect <node-id> [--month YYYY-MM] [--output text|json]
   xbctl-snell recovery status|check [--output text|json]
+  xbctl-snell recovery replay
   xbctl-snell upgrade --file PATH --sha256 SHA256
       [--cli-file PATH --cli-sha256 SHA256]
   xbctl-snell rollback
@@ -278,6 +279,20 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
   f:=flags(op);format:=outputFlag(f);billing:=group=="billing"&&op!="pending";month:=""
   if billing{f.StringVar(&month,"month","","")}
   if badArgs(f,rest)||!outputOK(*format)||!validMonth(month){return invalid()}
+  if group=="recovery"&&op=="replay"{
+   if e:=root();e!=nil{return fail(e)}
+   mode,e:=serviceMode();if e!=nil||mode!="machine"{return fail(errors.New("recovery replay is available only for an installed Machine service"))}
+   service,e:=serviceInfo();if e!=nil{return fail(e)}
+   if service.PID!=0||(service.Active!="inactive"&&service.Active!="failed"){return fail(errors.New("stop the Machine service before recovery replay"))}
+   local,e:=inspectAsUser(configFile,"machine",false,false,true);if e!=nil{return fail(e)}
+   if local.MachineMarker!="recovery_required"||local.StateProblem{return fail(errors.New("Machine recovery state is active, unknown or invalid; no replay attempted"))}
+   for _,n:=range local.Nodes{if n.Writer=="held"||n.Writer=="unknown"||n.AccountingState=="invalid"||n.AccountingState=="legacy_pending"{return fail(fmt.Errorf("node %d has an active or invalid accounting writer",n.ID))}}
+   b,e:=limitedCommand(15*time.Minute,runuser,"-u",account,"--",binary,"machine-recover-drain","--config",configFile)
+   if e!=nil{return fail(errors.New("durable receipt replay failed; marker and ledgers remain for review"))}
+   if _,e=out.Write(b);e!=nil{return fail(e)}
+   fmt.Fprintln(out,"Machine recovery marker was not cleared. Review uncheckpointed traffic and panel reconciliation before any restart.")
+   return 0
+  }
   l,e:=installedInspectOptions(group=="instance"||billing,false,billing,month,id);if e!=nil{return fail(e)}
   if id>0{if e=filterNode(&l,id);e!=nil{return fail(e)}}
   if *format=="json"{if e=jsonOut(out,l);e!=nil{return fail(e)}}else if group=="billing"{billingText(out,l)}else{localText(out,l)}

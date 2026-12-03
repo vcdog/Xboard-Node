@@ -16,7 +16,7 @@ import (
 )
 func TestHelpAndArgumentRedaction(t *testing.T){
  var out,errOut bytes.Buffer
- if Run([]string{"--help"},&out,&errOut,"test")!=0||!strings.Contains(out.String(),"billing inspect"){t.Fatal("help")}
+ if Run([]string{"--help"},&out,&errOut,"test")!=0||!strings.Contains(out.String(),"billing inspect")||!strings.Contains(out.String(),"recovery replay"){t.Fatal("help")}
  secret:=strings.Repeat("a",64)
  if Run([]string{"bind-node","--token",secret},&out,&errOut,"test")==0||strings.Contains(errOut.String(),secret){t.Fatal("token argument accepted or leaked")}
  if Run([]string{"service","logs","--lines","100000"},&out,&errOut,"test")==0{t.Fatal("invalid log count accepted")}

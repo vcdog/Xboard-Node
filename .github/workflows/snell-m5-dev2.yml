@@ -1,7 +1,7 @@
 name: Snell M5 node control plane
 on:
   push:
-    branches: ["feature/snell-m5-dev2", "feature/snell-m53-native-compat", "feature/snell-m6-productization"]
+    branches: ["feature/snell-m5-dev2", "feature/snell-m53-native-compat", "feature/snell-m6-productization", "feature/snell-m69-r2-recovery"]
   workflow_dispatch:
 permissions:
   contents: read
