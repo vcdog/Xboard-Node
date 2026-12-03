@@ -69,7 +69,7 @@ func TestM53QuotaCleanResumeConsumesMarkerAndPreservesUsage(t *testing.T){
  }
  if _,e=d.QuotaControlForRun();e==nil{t.Fatal("dirty restart reused accepted quota owner")}
  if e=d.PrepareQuotaAdmission(1,g,100);e==nil{t.Fatal("dirty restart recreated prior quota")}
- if !d.HasResetDrainProof(1,h){t.Fatal("durable paused proof lost")}
+ if d.state.Blocked[h]!=1||d.state.DrainProofs[h]!=1{t.Fatal("durable paused proof lost from persisted state")}
 }
 func TestM69QuotaHandoffLostAckReplaysPersistedIntentAfterRestart(t *testing.T){
  var attempts int
