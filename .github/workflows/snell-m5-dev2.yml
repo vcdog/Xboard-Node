@@ -73,6 +73,10 @@ jobs:
       contents: write
       actions: read
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
       - name: Download amd64 bundle
         uses: actions/download-artifact@v4
         with:
