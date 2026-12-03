@@ -36,7 +36,6 @@ type AccountingSummary struct{
  CaptureSequence uint64 `json:"capture_sequence,omitempty"`
  CaptureClockRegressed bool `json:"capture_clock_regressed,omitempty"`
  CheckpointWatermarkKnown bool `json:"checkpoint_watermark_known"`
- CheckpointWatermarkKnown bool `json:"checkpoint_watermark_known"`
 }
 
 func addInspect(sum *uint64,n int64)bool{
