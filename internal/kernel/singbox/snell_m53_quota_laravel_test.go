@@ -249,8 +249,35 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
  if callAdmin("traffic-reset/reset-user",resetBody,409).Status!="reset_pending"{t.Fatal("offline second runtime bypassed")}
  // The unaffected user can still use its topped-up allowance during drain.
  if e=echo(0,7,"ping");e!=nil{t.Fatal("topup user interrupted by reset",e)}
+ // Stop the second process after its final drain proof is durable but its
+ // ACK is still withheld. A clean shutdown must preserve the proof and the
+ // blocked grant in the same checkpoint as the final quota usage.
+ if e=stopNode(1);e!=nil{t.Fatal("second node clean stop during pending reset",e)}
+ rawDrain,e:=os.ReadFile(filepath.Join(dirs[1],"traffic-state.json"));if e!=nil{t.Fatal("persisted drain checkpoint",e)}
+ var drainCheckpoint struct{
+  QuotaClean bool `json:"quota_clean"`
+  Blocked map[string]int64 `json:"blocked"`
+  DrainProofs map[string]int64 `json:"drain_proofs"`
+ }
+ if json.Unmarshal(rawDrain,&drainCheckpoint)!=nil||!drainCheckpoint.QuotaClean{
+  t.Fatal("reset drain checkpoint was not clean and durable")
+ }
+ durableProof:=false
+ for grant,uid:=range drainCheckpoint.DrainProofs{
+  if uid==6&&drainCheckpoint.Blocked[grant]==6{durableProof=true}
+ }
+ if !durableProof{t.Fatal("reset drain proof was not preserved with its blocked grant")}
+ if x:=status();!x.Pending||x.Remaining!=1{t.Fatal("withheld node unexpectedly ACKed before restart",x)}
+ // Restart from the exact same state directory. The new process must finish
+ // its quota owner handoff, retain the old blocked grant and reuse the
+ // fsynced drain proof instead of requiring a live old counter slot.
  holdSecond.Store(false)
- wait("both actual runtimes did not confirm drain",func()bool{x:=status();return x.Pending&&x.Remaining==0})
+ startNode(1)
+ wait("restarted second runtime did not recover its durable reset proof",func()bool{
+  x:=status();_,_,limit,slot:=user(1,6)
+  return boxes[1].IsRunning()&&x.Pending&&x.Remaining==0&&limit==0&&slot==0
+ })
+ if e=echo(0,7,"ping");e!=nil{t.Fatal("topup user interrupted by recovered reset",e)}
  callAdmin("traffic-reset/reset-user",resetBody,200)
  if status().Pending{t.Fatal("completed native reset still pending")}
  wait("new quota generation not authorized",func()bool{
