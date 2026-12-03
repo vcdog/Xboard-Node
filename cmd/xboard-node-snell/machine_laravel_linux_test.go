@@ -292,3 +292,242 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  mu.Unlock()
  t.Logf("PASS real Laravel Machine scope, 16 child processes, 17th-node refusal, %d settlement requests, per-node successful settlement acknowledgements, independent monthly counters, node remove/re-add, Machine disable/re-enable and graceful state-preserving shutdown",settleRequests)
 }
+
+
+// TestM6RealLaravelMachineRecoveryReplay exercises the recovery-only path
+// against the disposable real Laravel/MariaDB fixture. The reverse proxy
+// drops the first HTTP response after Laravel commits the receipt; replay
+// must receive the exact duplicate receipt and must not debit twice.
+func TestM6RealLaravelMachineRecoveryReplay(t *testing.T) {
+	if os.Getenv("XSE_PRODUCT_HTTP_CI") != "1" {
+		t.Skip("isolated product fixture only")
+	}
+	fpath := os.Getenv("XSE_HTTP_FIXTURE")
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("XSE_HTTP_CI") != "1" ||
+		os.Getenv("DB_HOST") != "127.0.0.1" || os.Getenv("DB_DATABASE") != "xse_http_ci" ||
+		os.Getenv("DB_USERNAME") != "xse_ci" || os.Getenv("APP_ENV") != "testing" ||
+		!filepath.IsAbs(fpath) || filepath.Dir(fpath) != os.Getenv("RUNNER_TEMP") {
+		t.Fatal("not isolated Laravel fixture")
+	}
+	raw, err := readPrivate(fpath, 4096)
+	if err != nil {
+		t.Fatal("invalid fixture")
+	}
+	var fixture map[string]any
+	if json.Unmarshal(raw, &fixture) != nil {
+		t.Fatal("invalid fixture JSON")
+	}
+	adminToken, ok := fixture["admin_token"].(string)
+	if !ok || adminToken == "" {
+		t.Fatal("missing fixture administrator")
+	}
+
+	origin, _ := url.Parse("http://127.0.0.1:18088")
+	proxy := httputil.NewSingleHostReverseProxy(origin)
+	backend := http.DefaultTransport.(*http.Transport).Clone()
+	backend.Proxy = nil
+	proxy.Transport = backend
+	defer backend.CloseIdleConnections()
+
+	var mu sync.Mutex
+	dropNextSettle := false
+	settleStatuses := []string{}
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if resp.Request == nil || resp.Request.URL == nil ||
+			resp.Request.URL.Path != "/api/v2/server/snell/native/settle" ||
+			resp.StatusCode != http.StatusOK {
+			return nil
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 524289))
+		_ = resp.Body.Close()
+		if readErr != nil || len(body) > 524288 {
+			return io.ErrUnexpectedEOF
+		}
+		var receipt map[string]any
+		if json.Unmarshal(body, &receipt) != nil {
+			return io.ErrUnexpectedEOF
+		}
+		status, _ := receipt["status"].(string)
+		mu.Lock()
+		settleStatuses = append(settleStatuses, status)
+		drop := dropNextSettle
+		if drop {
+			dropNextSettle = false
+		}
+		mu.Unlock()
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		resp.ContentLength = int64(len(body))
+		if drop {
+			resp.StatusCode = http.StatusServiceUnavailable
+			resp.Status = "503 Service Unavailable"
+		}
+		return nil
+	}
+	server := httptest.NewTLSServer(proxy)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	httpClient := server.Client()
+	httpClient.Timeout = 5 * time.Second
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	call := func(route string, body any, expected int) map[string]any {
+		t.Helper()
+		var data []byte
+		if body != nil {
+			data, err = json.Marshal(body)
+			if err != nil {
+				t.Fatal("encode request")
+			}
+		}
+		req, requestErr := http.NewRequestWithContext(ctx, http.MethodPost,
+			server.URL+"/api/v2"+route, bytes.NewReader(data))
+		if requestErr != nil {
+			t.Fatal("invalid Laravel request")
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		resp, requestErr := httpClient.Do(req)
+		if requestErr != nil {
+			t.Fatal("Laravel request", route, requestErr)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != expected {
+			t.Fatalf("%s status %d expected %d", route, resp.StatusCode, expected)
+		}
+		var out map[string]any
+		if json.NewDecoder(io.LimitReader(resp.Body, 1048577)).Decode(&out) != nil {
+			t.Fatal("invalid Laravel response", route)
+		}
+		return out
+	}
+
+	admin := "/xse-ci-admin"
+	product := admin + "/snell/product"
+	machineReply := call(admin+"/server/machine/save", map[string]any{
+		"name": "M6.9 R2 receipt recovery CI",
+	}, 200)
+	machineData, ok := machineReply["data"].(map[string]any)
+	if !ok {
+		t.Fatal("native Machine create response missing")
+	}
+	machine, ok := machineData["id"].(float64)
+	if !ok || machine < 1 {
+		t.Fatal("native Machine ID missing")
+	}
+	scope := call(product+"/scope/create", map[string]any{
+		"name": "M6.9 R2 real recovery scope", "kind": "machine", "native_machine_id": int64(machine),
+	}, 200)
+	sid, ok := scope["scope_id"].(float64)
+	if !ok || sid < 1 {
+		t.Fatal("Machine scope missing")
+	}
+	token, ok := scope["token"].(string)
+	if !ok || len(token) != 64 {
+		t.Fatal("Machine scope token missing")
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	draft := call(product+"/create", map[string]any{
+		"scope_id": sid, "name": "M6.9 R2 recovery child", "host": "127.0.0.1",
+		"port": port, "version": 6, "mode": "default", "group_ids": []int{16}, "rate": "1.00",
+	}, 200)
+	nodeID, ok := draft["node_id"].(float64)
+	if !ok || nodeID < 1 {
+		t.Fatal("managed child draft missing")
+	}
+	call(product+"/state", map[string]any{
+		"scope_id": sid, "node_id": int64(nodeID), "revision": 1, "action": "enable",
+	}, 200)
+
+	path, c := localSettings(t)
+	c.PanelURL = server.URL
+	c.ScopeID = int64(sid)
+	c.NodeID = 0
+	c.NativeMachineID = int64(machine)
+	c.RefreshSeconds = 15
+	c.SampleMilliseconds = 5000
+	c.CAFile = filepath.Join(filepath.Dir(path), "r2-recovery-ca.pem")
+	privateFile(t, c.TokenFile, []byte(token))
+	privateFile(t, c.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
+	writeSettings(t, path, c)
+
+	childPath, err := childConfig(c, int64(nodeID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, client, err := loadMode(childPath, false)
+	if err != nil || child.NodeID != int64(nodeID) {
+		t.Fatal("Machine child config rejected", err)
+	}
+	snapshot, err := client.Fetch(ctx)
+	if err != nil || len(snapshot.Users) != 1 || snapshot.Users[0].ID != 14 ||
+		snapshot.Users[0].GrantID == "" {
+		t.Fatal("real Laravel billing snapshot missing", err)
+	}
+
+	reporter, err := snell.OpenAccountingReporter(client, child.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = reporter.Begin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = reporter.Capture(map[int][2]int64{14: {7, 13}},
+		map[int64]string{14: snapshot.Users[0].GrantID}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	dropNextSettle = true
+	mu.Unlock()
+	if err = reporter.Drain(ctx); err == nil {
+		t.Fatal("simulated lost receipt ACK was accepted")
+	}
+	if err = reporter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	machineLock, err := claimMachine(c.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = machineLock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	if err = recoverMachinePending(c, &output); err != nil {
+		t.Fatal("real Laravel receipt recovery failed", err)
+	}
+	if !strings.Contains(output.String(), "pending reports 1 -> 0") ||
+		!strings.Contains(output.String(), "marker retained") {
+		t.Fatal("recovery evidence missing", output.String())
+	}
+
+	month, err := client.BillingMonth(ctx, []int64{int64(nodeID)}, "")
+	if err != nil || len(month.Nodes) != 1 ||
+		month.Nodes[0].Upload != 7 || month.Nodes[0].Download != 13 {
+		t.Fatal("native monthly totals do not match one committed receipt", month, err)
+	}
+	state, err := machineRecoverySummary(child.StateDir, c.PanelURL, c.ScopeID, int64(nodeID))
+	if err != nil || state.PendingReports != 0 {
+		t.Fatal("pending report remains after replay", state, err)
+	}
+	if _, err = os.Stat(filepath.Join(c.StateDir, machineMarker)); err != nil {
+		t.Fatal("recovery marker was cleared", err)
+	}
+	if lock, err := claimMachine(c.StateDir); err == nil {
+		_ = lock.Close()
+		t.Fatal("Machine restarted before recovery review")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(settleStatuses) != 2 || settleStatuses[0] != "recorded" || settleStatuses[1] != "duplicate" {
+		t.Fatal("Laravel did not return recorded then duplicate receipts", settleStatuses)
+	}
+	t.Log("PASS real Laravel lost-ACK replay keeps immutable report identity, one native debit and the Machine recovery marker")
+}
