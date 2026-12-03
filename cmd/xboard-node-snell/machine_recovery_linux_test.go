@@ -315,13 +315,17 @@ func TestMachineRecoveryPreflightsEveryChildBeforeAnyNetworkReplay(t *testing.T)
 func TestMachineRecoveryHoldsAllChildLocksDuringReplay(t *testing.T) {
 	var secondClient *snell.ControlClient
 	var secondDir string
+	var secondMu sync.Mutex
 	lockProbe := make(chan error, 1)
 	panel := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v2/server/snell/native/settle" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		probe, err := snell.OpenAccountingReporter(secondClient, secondDir)
+		secondMu.Lock()
+		probeClient, probeDir := secondClient, secondDir
+		secondMu.Unlock()
+		probe, err := snell.OpenAccountingReporter(probeClient, probeDir)
 		if probe != nil {
 			_ = probe.Close()
 		}
@@ -349,6 +353,8 @@ func TestMachineRecoveryHoldsAllChildLocksDuringReplay(t *testing.T) {
 	_, _ = machineRecoveryTestChild(t, c, 11, true)
 	_, secondClient = machineRecoveryTestChild(t, c, 12, false)
 	secondDir = filepath.Join(c.StateDir, "node-12")
+	secondMu.Lock()
+	secondMu.Unlock()
 	machineRecoveryTestMarkUnclean(t, c)
 
 	if err := recoverMachinePending(c, &strings.Builder{}); err != nil {
