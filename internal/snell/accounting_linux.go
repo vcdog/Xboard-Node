@@ -9,7 +9,9 @@ import (
  "os"
  "path/filepath"
  "sort"
+ "strings"
  "sync"
+ "time"
 
  "golang.org/x/sys/unix"
 )
@@ -28,6 +30,11 @@ type accountingState struct{
  NodeID int64 `json:"node_id"`
  Billing bool `json:"billing"`
  Generation string `json:"generation"`
+ BootID string `json:"boot_id,omitempty"`
+ LastCaptureBootNanos int64 `json:"last_capture_boot_nanos,omitempty"`
+ LastCaptureAt int64 `json:"last_capture_at_unix_nano,omitempty"`
+ CaptureSequence uint64 `json:"capture_sequence,omitempty"`
+ CaptureClockRegressed bool `json:"capture_clock_regressed,omitempty"`
  Totals map[int64][2]int64 `json:"totals"`
  Pending []TrafficReport `json:"pending"`
  Blocked map[string]int64 `json:"blocked_grants,omitempty"`
@@ -77,7 +84,7 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
  raw,e:=os.ReadFile(a.path());if e!=nil{a.Close();return nil,e}
  if e=json.Unmarshal(raw,&a.state);e!=nil{a.Close();return nil,errors.New("snell: malformed accounting state")}
  st:=a.state
- if st.Origin!=client.origin||st.ScopeID!=client.scopeID||st.NodeID!=client.nodeID||st.Billing!=client.billing||!reportIDPattern.MatchString(st.Generation)||st.Totals==nil||len(st.Pending)>maxAccountingPending{
+ if st.Origin!=client.origin||st.ScopeID!=client.scopeID||st.NodeID!=client.nodeID||st.Billing!=client.billing||!reportIDPattern.MatchString(st.Generation)||st.Totals==nil||len(st.Pending)>maxAccountingPending||!validCaptureWatermark(st.BootID,st.LastCaptureBootNanos,st.LastCaptureAt,st.CaptureSequence,st.CaptureClockRegressed){
   a.Close();return nil,errors.New("snell: accounting state binding mismatch")
  }
  for id,v:=range st.Totals{if id<=0||v[0]<0||v[1]<0{a.Close();return nil,errors.New("snell: invalid persisted totals")}}
@@ -195,6 +202,55 @@ func(a *AccountingReporter) BlockGrant(uid int64,grant string)error{
 
 // Begin must run BEFORE starting a fresh ConnTracker. Outstanding reports
 // from the old process are drained before resetting the cumulative baseline.
+
+func validLinuxBootID(id string)bool{
+ if len(id)!=36{return false}
+ for i,c:=range id{
+  if i==8||i==13||i==18||i==23{if c!='-'{return false};continue}
+  if !strings.ContainsRune("0123456789abcdef",c){return false}
+ }
+ return true
+}
+func validCaptureWatermark(bootID string,bootNanos,wallNanos int64,sequence uint64,clockRegressed bool)bool{
+ if bootID==""{return bootNanos==0&&wallNanos==0&&sequence==0&&!clockRegressed}
+ return validLinuxBootID(bootID)&&bootNanos>0&&wallNanos>0&&sequence>0
+}
+func currentLinuxBootID()(string,error){
+ raw,err:=os.ReadFile("/proc/sys/kernel/random/boot_id")
+ if err!=nil{return "",errors.New("snell: Linux boot identity unavailable")}
+ id:=strings.TrimSpace(string(raw))
+ if !validLinuxBootID(id){return "",errors.New("snell: Linux boot identity invalid")}
+ return id,nil
+}
+func currentLinuxBootNanos()(int64,error){
+ var ts unix.Timespec
+ if err:=unix.ClockGettime(unix.CLOCK_BOOTTIME,&ts);err!=nil{return 0,errors.New("snell: CLOCK_BOOTTIME unavailable")}
+ if ts.Sec<0||ts.Sec>9223372036||ts.Nsec<0||ts.Nsec>=1_000_000_000{return 0,errors.New("snell: CLOCK_BOOTTIME value invalid")}
+ value:=ts.Sec*1_000_000_000+ts.Nsec
+ if value<=0{return 0,errors.New("snell: CLOCK_BOOTTIME value invalid")}
+ return value,nil
+}
+// advanceCaptureWatermark is committed in the same fsynced file as totals
+// and Pending Reports. It runs for zero-delta samples as a durable heartbeat.
+func advanceCaptureWatermark(next *accountingState)error{
+ bootID,err:=currentLinuxBootID();if err!=nil{return err}
+ bootNanos,err:=currentLinuxBootNanos();if err!=nil{return err}
+ if next.BootID!=""&&next.BootID!=bootID{return errors.New("snell: kernel reboot detected; previous crash window requires recovery review")}
+ if next.LastCaptureBootNanos>bootNanos{return errors.New("snell: monotonic capture watermark moved backwards")}
+ wallNanos:=time.Now().UTC().UnixNano()
+ if wallNanos<=0{return errors.New("snell: wall clock unavailable for capture evidence")}
+ if next.LastCaptureAt>0&&wallNanos<next.LastCaptureAt{
+  next.CaptureClockRegressed=true
+ }else{
+  next.LastCaptureAt=wallNanos
+ }
+ if next.CaptureSequence==^uint64(0){return errors.New("snell: capture sequence exhausted")}
+ next.BootID=bootID
+ next.LastCaptureBootNanos=bootNanos
+ next.CaptureSequence++
+ return nil
+}
+
 func(a *AccountingReporter)Begin(ctx context.Context)error{
  a.mu.Lock()
  begun:=a.begun
@@ -203,8 +259,15 @@ func(a *AccountingReporter)Begin(ctx context.Context)error{
  if err:=a.Drain(ctx);err!=nil{return err}
  a.mu.Lock();defer a.mu.Unlock()
  if a.begun{return errors.New("snell: tracker generation already started")}
+ bootID,err:=currentLinuxBootID();if err!=nil{return err}
+ if !a.fresh{
+  if a.state.BootID==""{return errors.New("snell: legacy checkpoint has no durable capture watermark; recovery review required")}
+  if a.state.BootID!=bootID{return errors.New("snell: previous kernel boot detected; uncheckpointed crash window is unknown")}
+ }
  id,err:=randomID();if err!=nil{return err}
  next:=a.state;next.Generation=id;next.Totals=map[int64][2]int64{}
+ next.BootID="";next.LastCaptureBootNanos=0;next.LastCaptureAt=0;next.CaptureSequence=0;next.CaptureClockRegressed=false
+ if err=advanceCaptureWatermark(&next);err!=nil{return err}
  resume:=a.client.quotaReservation&&next.QuotaClean
  prior:=""
  if a.client.quotaReservation{
@@ -262,9 +325,13 @@ func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]stri
   if a.client.billing&&!controlTokenPattern.MatchString(g){return errors.New("snell: missing captured billing grant")}
   deltas=append(deltas,delta{TrafficRow{uid,u,d},g,slot})
  }
- if len(deltas)==0{return nil}
- sort.Slice(deltas,func(i,j int)bool{if deltas[i].row.UserID==deltas[j].row.UserID{return deltas[i].slot<deltas[j].slot};return deltas[i].row.UserID<deltas[j].row.UserID})
  next:=a.state
+ if len(deltas)==0{
+  next.Totals=current
+  if err:=advanceCaptureWatermark(&next);err!=nil{return err}
+  return a.save(next)
+ }
+ sort.Slice(deltas,func(i,j int)bool{if deltas[i].row.UserID==deltas[j].row.UserID{return deltas[i].slot<deltas[j].slot};return deltas[i].row.UserID<deltas[j].row.UserID})
  next.Pending=append([]TrafficReport(nil),a.state.Pending...)
  // One user can occur in several slot deltas. Each wire report still has
  // one row per real user, one grant per row and its own immutable ID.
@@ -286,6 +353,7 @@ func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]stri
   deltas=remaining
  }
  next.Totals=current
+ if err:=advanceCaptureWatermark(&next);err!=nil{return err}
  return a.save(next)
 }
 

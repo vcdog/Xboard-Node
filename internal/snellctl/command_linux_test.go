@@ -65,3 +65,14 @@ func TestMigrationRequiresQuiescentCompatibleCheckpoint(t *testing.T){
  if e:=os.Mkdir(filepath.Join(l.Config.StateDir,"node-1"),0700);e!=nil{t.Fatal(e)}
  if l.cleanForMigration()==nil{t.Fatal("machine child state in node mode accepted")}
 }
+
+
+func TestRecoveryProblemRequiresKnownSameBootCaptureWatermark(t *testing.T) {
+	l := LocalView{MachineMarker: "absent", Nodes: []NodeView{{
+		ID: 11, AccountingState: "checkpoint_read",
+		Accounting: &snell.AccountingSummary{},
+	}}}
+	if !l.recoveryProblem() {
+		t.Fatal("legacy checkpoint without watermark must require recovery review")
+	}
+}

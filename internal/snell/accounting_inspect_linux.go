@@ -7,6 +7,7 @@ import (
  "errors"
  "math"
  "strings"
+ "time"
 )
 
 // AccountingSummary contains only bounded aggregate counters. Current
@@ -29,6 +30,12 @@ type AccountingSummary struct{
  QuotaAdmissions int `json:"quota_admissions"`
  QuotaClean bool `json:"quota_clean"`
  QuotaInstancePresent bool `json:"quota_instance_present"`
+ BootID string `json:"boot_id,omitempty"`
+ LastCaptureBootNanos int64 `json:"last_capture_boot_nanos,omitempty"`
+ LastCaptureAt int64 `json:"last_capture_at_unix_nano,omitempty"`
+ CaptureSequence uint64 `json:"capture_sequence,omitempty"`
+ CaptureClockRegressed bool `json:"capture_clock_regressed,omitempty"`
+ CheckpointWatermarkKnown bool `json:"checkpoint_watermark_known"`
 }
 
 func addInspect(sum *uint64,n int64)bool{
@@ -44,7 +51,7 @@ func SummarizeAccounting(raw []byte,origin string,scope,node int64)(AccountingSu
  if len(raw)>maxAccountingState||json.Unmarshal(raw,&s)!=nil||s.Origin!=strings.TrimSuffix(origin,"/")||
   s.ScopeID!=scope||s.NodeID!=node||!s.Billing||!reportIDPattern.MatchString(s.Generation)||
   s.Totals==nil||len(s.Pending)>maxAccountingPending||len(s.Blocked)>maxBlockedGrants||
-  len(s.DrainProofs)>maxBlockedGrants||len(s.QuotaAdmissions)>maxBlockedGrants{return bad()}
+  len(s.DrainProofs)>maxBlockedGrants||len(s.QuotaAdmissions)>maxBlockedGrants||!validCaptureWatermark(s.BootID,s.LastCaptureBootNanos,s.LastCaptureAt,s.CaptureSequence,s.CaptureClockRegressed){return bad()}
  for id,v:=range s.Totals{
   if id<=0||!addInspect(&result.CheckpointUpload,v[0])||!addInspect(&result.CheckpointDownload,v[1]){return bad()}
  }
@@ -62,5 +69,17 @@ func SummarizeAccounting(raw []byte,origin string,scope,node int64)(AccountingSu
  if result.PendingDetails==nil{result.PendingDetails=[]PendingSummary{}}
  result.PendingReports=len(s.Pending);result.BlockedGrants=len(s.Blocked);result.DrainProofs=len(s.DrainProofs)
  result.QuotaAdmissions=len(s.QuotaAdmissions);result.QuotaClean=s.QuotaClean;result.QuotaInstancePresent=s.QuotaInstance!=""
+ result.BootID=s.BootID;result.LastCaptureBootNanos=s.LastCaptureBootNanos;result.LastCaptureAt=s.LastCaptureAt
+ result.CaptureSequence=s.CaptureSequence;result.CaptureClockRegressed=s.CaptureClockRegressed;result.CheckpointWatermarkKnown=s.BootID!=""
  return result,nil
+}
+
+
+func AccountingCheckpointAge(s AccountingSummary)(time.Duration,bool,error){
+ if !s.CheckpointWatermarkKnown{return 0,false,nil}
+ bootID,err:=currentLinuxBootID();if err!=nil{return 0,false,err}
+ if bootID!=s.BootID{return 0,false,nil}
+ now,err:=currentLinuxBootNanos();if err!=nil{return 0,false,err}
+ if now<s.LastCaptureBootNanos{return 0,false,errors.New("snell: current boot clock precedes persisted capture watermark")}
+ return time.Duration(now-s.LastCaptureBootNanos),true,nil
 }

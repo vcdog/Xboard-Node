@@ -17,6 +17,7 @@ import (
  "strings"
  "time"
 
+ "github.com/cedar2025/xboard-node/internal/snell"
  "github.com/cedar2025/xboard-node/internal/snellconfig"
 )
 const (
@@ -171,6 +172,22 @@ func nodeText(out io.Writer,n NodeView){
    r.Version,r.Mode,r.ListenIP,r.Port,r.Users,n.PID,time.Unix(r.AppliedAt,0).Format(time.RFC3339),time.Unix(r.ExpiresAt,0).Format(time.RFC3339),r.Listener,n.ListenerProbe)
  }else{fmt.Fprintln(out,"  runtime: unknown or not currently applied")}
  if a:=n.Accounting;a!=nil{fmt.Fprintf(out,"  generation checkpoint up/down=%d/%d bytes; pending=%d reports (%d/%d bytes); blocked=%d\n",a.CheckpointUpload,a.CheckpointDownload,a.PendingReports,a.PendingUpload,a.PendingDownload,a.BlockedGrants)}
+ if a:=n.Accounting;a!=nil{
+  if !a.CheckpointWatermarkKnown{
+   fmt.Fprintln(out,"  durable capture watermark: unknown (legacy checkpoint; uncheckpointed window cannot be bounded)")
+  }else{
+   age,sameBoot,err:=snell.AccountingCheckpointAge(*a)
+   switch{
+   case err!=nil:
+    fmt.Fprintf(out,"  durable capture watermark: untrusted (%v)\n",err)
+   case !sameBoot:
+    fmt.Fprintf(out,"  durable capture watermark: previous kernel boot; crash window unknown (last=%s)\n",time.Unix(0,a.LastCaptureAt).UTC().Format(time.RFC3339Nano))
+   default:
+    fmt.Fprintf(out,"  durable capture watermark: seq=%d last=%s elapsed=%s (upper bound incl. downtime; not a byte estimate)\n",a.CaptureSequence,time.Unix(0,a.LastCaptureAt).UTC().Format(time.RFC3339Nano),age.Round(time.Millisecond))
+   }
+  }
+  if a.CaptureClockRegressed{fmt.Fprintln(out,"  warning: wall clock moved backwards; monotonic boot clock remains authoritative")}
+ }
 }
 func configText(out io.Writer,v ConfigView){
  fmt.Fprintf(out,"Mode: %s\nPanel: %s\nScope ID: %d\nNode ID: %d\nMachine ID: %d\nState: %s\nRefresh: %ds  Sample: %dms\nWatch: %t  Devices: %t  UDP: %t  Private ingress: %t\n",

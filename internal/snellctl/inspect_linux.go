@@ -159,6 +159,10 @@ func (l LocalView) recoveryProblem()bool{
  if l.StateProblem||l.MachineMarker=="recovery_required"||l.MachineMarker=="unknown"{return true}
  for _,n:=range l.Nodes{
   if n.Accounting!=nil&&(n.Accounting.PendingReports>0||n.Accounting.BlockedGrants>0||n.Accounting.QuotaAdmissions>0){return true}
+  if n.AccountingState=="checkpoint_read"&&n.Accounting!=nil{
+   if !n.Accounting.CheckpointWatermarkKnown{return true}
+   if _,sameBoot,err:=snell.AccountingCheckpointAge(*n.Accounting);err!=nil||!sameBoot{return true}
+  }
  }
  return false
 }
