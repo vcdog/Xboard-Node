@@ -375,8 +375,9 @@ func TestM6RealLaravelMachineRecoveryReplay(t *testing.T) {
 		t.Helper()
 		var data []byte
 		if body != nil {
-			data, err = json.Marshal(body)
-			if err != nil {
+			var marshalErr error
+			data, marshalErr = json.Marshal(body)
+			if marshalErr != nil {
 				t.Fatal("encode request")
 			}
 		}
