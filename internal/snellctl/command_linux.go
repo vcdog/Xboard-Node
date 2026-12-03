@@ -202,10 +202,24 @@ func localText(out io.Writer,l LocalView){
 func billingText(out io.Writer,l LocalView){
  localText(out,l)
  for _,n:=range l.Nodes{if n.Accounting!=nil{for _,p:=range n.Accounting.PendingDetails{
-  fmt.Fprintf(out,"Pending report node=%d id=%s rows=%d raw up/down=%d/%d bytes\n",n.ID,p.ReportID,p.Rows,p.Upload,p.Download)
+  fmt.Fprintf(out,"Pending report node=%d id=%s digest=%s rows=%d raw up/down=%d/%d bytes\n",n.ID,p.ReportID,p.Digest,p.Rows,p.Upload,p.Download)
  }}}
  if l.PanelBillingStatus!=""{fmt.Fprintln(out,"Panel native monthly statistics:",l.PanelBillingStatus)}
- if v:=l.PanelBilling;v!=nil{
+ if v:=l.PanelReconciliation;v!=nil{
+  fmt.Fprintf(out,"Reconciliation: %s\nMonth: %s  Zone: %s  Period: [%d,%d)\n",v.Status,v.Month,v.Timezone,v.PeriodStart,v.PeriodEnd)
+  for _,n:=range v.Nodes{
+   fmt.Fprintf(out,"Node %d: %s (evidence_complete=%t)\n",n.NodeID,n.Status,n.EvidenceComplete)
+   fmt.Fprintf(out,"  Receipts raw up/down=%d/%d; historical review=%d/%d bytes\n",n.ReceiptUpload,n.ReceiptDownload,n.ReviewUpload,n.ReviewDownload)
+   fmt.Fprintf(out,"  Expected up/down=%d/%d; Xboard native=%d/%d; delta=%+d/%+d bytes\n",n.ExpectedUpload,n.ExpectedDownload,n.NativeUpload,n.NativeDownload,n.DifferenceUpload,n.DifferenceDownload)
+   fmt.Fprintf(out,"  Receipts total/full/partial/isolated/observational/archived=%d/%d/%d/%d/%d/%d; unresolved reconciliation=%d; review decisions in month=%d; waived=%d\n",
+    n.ReceiptCounts.Total,n.ReceiptCounts.ChargedFull,n.ReceiptCounts.ChargedPartial,n.ReceiptCounts.IsolatedOnly,n.ReceiptCounts.Observational,n.ReceiptCounts.Archived,n.PendingReconciliation,n.ReviewDecisions,n.ReviewWaived)
+   if n.EvidenceError!=""{fmt.Fprintf(out,"  Evidence warning: %s\n",n.EvidenceError)}
+  }
+  for _,p:=range v.PendingReports{
+   fmt.Fprintf(out,"Panel pending report node=%d id=%s status=%s archived=%t charged=%t isolated_users=%v\n",
+    p.NodeID,p.ReportID,p.Status,p.Archived,p.Charged,p.IsolatedUsers)
+  }
+ }else if v:=l.PanelBilling;v!=nil{
   fmt.Fprintf(out,"Month: %s  Zone: %s  Period: [%d,%d)\n",v.Month,v.Timezone,v.PeriodStart,v.PeriodEnd)
   for _,n:=range v.Nodes{fmt.Fprintf(out,"Node %d  panel native upload/download=%d/%d bytes\n",n.NodeID,n.Upload,n.Download)}
  }
@@ -313,7 +327,7 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
   l,e:=installedInspectOptions(group=="instance"||billing,false,billing,month,id);if e!=nil{return fail(e)}
   if id>0{if e=filterNode(&l,id);e!=nil{return fail(e)}}
   if *format=="json"{if e=jsonOut(out,l);e!=nil{return fail(e)}}else if group=="billing"{billingText(out,l)}else{localText(out,l)}
-  if billing&&l.PanelBillingStatus!="available"&&l.PanelBillingStatus!="no_nodes"{return 1}
+  if billing&&l.PanelBillingStatus!="no_nodes"&&(l.PanelBillingStatus!="available"||l.PanelReconciliation==nil||l.PanelReconciliation.Status!="balanced"){return 1}
   if group=="recovery"&&op=="check"&&l.recoveryProblem(){return 1}
   if l.StateProblem||group=="instance"&&l.Inventory!="authenticated"{return 1}
   return 0

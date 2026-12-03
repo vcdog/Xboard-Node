@@ -14,7 +14,8 @@ func TestAccountingSummaryDoesNotExposeGrant(t *testing.T){
    Rows:[]TrafficRow{{UserID:1,Upload:10,Download:20}},Grants:map[int64]string{1:key}}},Blocked:map[string]int64{key:1}}
  b,_:=json.Marshal(s)
  got,e:=SummarizeAccounting(b,s.Origin,1,11)
- if e!=nil||got.PendingUpload!=10||got.PendingDownload!=20||got.CheckpointUpload!=100||got.PendingReports!=1||len(got.PendingDetails)!=1||got.PendingDetails[0].Rows!=1||got.PendingDetails[0].Upload!=10||got.BlockedGrants!=1{t.Fatal(got,e)}
+ wantDigest,_:=reportDigest(s.Pending[0])
+ if e!=nil||got.PendingUpload!=10||got.PendingDownload!=20||got.CheckpointUpload!=100||got.PendingReports!=1||len(got.PendingDetails)!=1||got.PendingDetails[0].Rows!=1||got.PendingDetails[0].Upload!=10||got.PendingDetails[0].Digest!=wantDigest||got.BlockedGrants!=1{t.Fatal(got,e)}
  output,_:=json.Marshal(got);if strings.Contains(string(output),key){t.Fatal("grant leaked")}
  if _,e=SummarizeAccounting(b,s.Origin,1,12);e==nil{t.Fatal("wrong binding")}
  s.Pending=append(s.Pending,s.Pending[0]);b,_=json.Marshal(s)

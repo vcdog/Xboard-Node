@@ -56,6 +56,7 @@ type LocalView struct{
  StateProblem bool `json:"state_problem"`
  PanelBillingStatus string `json:"panel_billing_status,omitempty"`
  PanelBilling *snell.BillingMonthSummary `json:"panel_billing,omitempty"`
+ PanelReconciliation *snell.BillingReconciliationSummary `json:"panel_reconciliation,omitempty"`
 }
 func exists(path string)bool{_,e:=os.Lstat(path);return !os.IsNotExist(e)}
 
@@ -190,11 +191,23 @@ func enrichBilling(l *LocalView,path,mode,month string,id int64)error{
  if len(l.Nodes)==0{l.PanelBillingStatus="no_nodes";return nil}
  if len(l.Nodes)>16{l.PanelBillingStatus="select_node";return nil}
  _,client,e:=configLoad(path,mode);if e!=nil{return e}
- ids:=make([]int64,0,len(l.Nodes));for _,n:=range l.Nodes{ids=append(ids,n.ID)}
- ctx,cancel:=context.WithTimeout(context.Background(),6*time.Second);defer cancel()
- v,e:=client.BillingMonth(ctx,ids,month)
+ ids:=make([]int64,0,len(l.Nodes));pending:=make([]snell.BillingPendingReportRef,0,128)
+ for _,n:=range l.Nodes{
+  ids=append(ids,n.ID)
+  if n.Accounting!=nil{
+   for _,p:=range n.Accounting.PendingDetails{
+    pending=append(pending,snell.BillingPendingReportRef{NodeID:n.ID,ReportID:p.ReportID,Digest:p.Digest})
+   }
+  }
+ }
+ ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second);defer cancel()
+ v,e:=client.BillingReconcile(ctx,ids,month,pending)
  if e!=nil{l.PanelBillingStatus="unavailable";return nil}
- l.PanelBillingStatus="available";l.PanelBilling=&v;return nil
+ l.PanelBillingStatus="available";l.PanelReconciliation=&v
+ summary:=snell.BillingMonthSummary{ScopeID:v.ScopeID,Month:v.Month,PeriodStart:v.PeriodStart,PeriodEnd:v.PeriodEnd,Timezone:v.Timezone}
+ for _,n:=range v.Nodes{summary.Nodes=append(summary.Nodes,snell.NativeMonthlyNode{NodeID:n.NodeID,Upload:n.NativeUpload,Download:n.NativeDownload})}
+ l.PanelBilling=&summary
+ return nil
 }
 
 // Strictly read-only legacy migration preflight; no replay/lock creation.

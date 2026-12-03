@@ -14,6 +14,7 @@ import (
 // generation totals are not lifetime totals or panel-weighted debits.
 type PendingSummary struct{
  ReportID string `json:"report_id"`
+ Digest string `json:"digest"`
  Rows int `json:"rows"`
  Upload uint64 `json:"upload_bytes"`
  Download uint64 `json:"download_bytes"`
@@ -59,9 +60,9 @@ func SummarizeAccounting(raw []byte,origin string,scope,node int64)(AccountingSu
  for grant,uid:=range s.DrainProofs{if uid<=0||s.Blocked[grant]!=uid{return bad()}}
  seen:=map[string]bool{}
  for _,r:=range s.Pending{
-  if _,e:=reportDigest(r);e!=nil||r.NodeID!=node||r.Grants==nil||seen[r.ReportID]{return bad()}
+  digest,e:=reportDigest(r);if e!=nil||r.NodeID!=node||r.Grants==nil||seen[r.ReportID]{return bad()}
   seen[r.ReportID]=true
-  p:=PendingSummary{ReportID:r.ReportID,Rows:len(r.Rows)}
+  p:=PendingSummary{ReportID:r.ReportID,Digest:digest,Rows:len(r.Rows)}
   for _,row:=range r.Rows{if !addInspect(&result.PendingUpload,row.Upload)||!addInspect(&result.PendingDownload,row.Download)||
     !addInspect(&p.Upload,row.Upload)||!addInspect(&p.Download,row.Download){return bad()}}
   result.PendingDetails=append(result.PendingDetails,p)
