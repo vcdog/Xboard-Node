@@ -4,12 +4,109 @@ package snell
 
 import (
  "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
  "errors"
  "sort"
  "time"
 )
 
 var ErrQuotaRecoveryRequired=errors.New("snell: quota admission requires reviewed recovery")
+
+const maxQuotaHandoffProofs = 2000
+
+type quotaHandoffProof struct {
+ GrantID string `json:"grant_id"`
+ UserID int64 `json:"user_id"`
+ RawUsed int64 `json:"raw_used"`
+}
+
+type quotaHandoffIntent struct {
+ Version int `json:"version"`
+ From string `json:"from_instance"`
+ To string `json:"to_instance"`
+ Proofs []quotaHandoffProof `json:"proofs"`
+ Digest string `json:"digest"`
+ Accepted bool `json:"accepted"`
+}
+
+func quotaHandoffProofDigest(proofs []quotaHandoffProof) string {
+ raw, _ := json.Marshal(proofs)
+ sum := sha256.Sum256(raw)
+ return hex.EncodeToString(sum[:])
+}
+
+// Proofs are frozen at clean shutdown and sorted by grant identity. A blocked
+// grant is deliberately omitted: it must remain held for reset/reconciliation.
+func quotaHandoffProofs(state accountingState) ([]quotaHandoffProof, error) {
+ proofs := make([]quotaHandoffProof, 0, len(state.QuotaAdmissions))
+ for grant, admission := range state.QuotaAdmissions {
+  if uid, blocked := state.Blocked[grant]; blocked {
+   if uid != admission.UserID {
+    return nil, errors.New("snell: quota handoff blocked grant identity mismatch")
+   }
+   continue
+  }
+  if !controlTokenPattern.MatchString(grant) || admission.UserID <= 0 ||
+   admission.RawLimit <= 0 || admission.RawUsed < 0 || admission.RawUsed > admission.RawLimit ||
+   !reportIDPattern.MatchString(admission.Generation) {
+   return nil, errors.New("snell: invalid quota handoff admission")
+  }
+  proofs = append(proofs, quotaHandoffProof{GrantID: grant, UserID: admission.UserID, RawUsed: admission.RawUsed})
+ }
+ sort.Slice(proofs, func(i, j int) bool { return proofs[i].GrantID < proofs[j].GrantID })
+ if len(proofs) > maxQuotaHandoffProofs {
+  return nil, errors.New("snell: quota handoff proof capacity exceeded")
+ }
+ return proofs, nil
+}
+
+func newQuotaHandoffIntent(state accountingState, to string) (*quotaHandoffIntent, error) {
+ from := state.QuotaInstance
+ if !reportIDPattern.MatchString(from) || !reportIDPattern.MatchString(to) || from == to {
+  return nil, errors.New("snell: invalid quota handoff owner identity")
+ }
+ proofs, err := quotaHandoffProofs(state)
+ if err != nil {
+  return nil, err
+ }
+ return &quotaHandoffIntent{Version: 1, From: from, To: to, Proofs: proofs,
+  Digest: quotaHandoffProofDigest(proofs)}, nil
+}
+
+// Pending intents must still match the frozen admissions exactly. Accepted
+// intents retain their original proof after new-generation admissions evolve.
+func validateQuotaHandoffIntent(state accountingState) error {
+ intent := state.QuotaHandoff
+ if intent == nil {
+  return nil
+ }
+ if state.QuotaClean || intent.Version != 1 ||
+  !reportIDPattern.MatchString(intent.From) || !reportIDPattern.MatchString(intent.To) ||
+  intent.From == intent.To || intent.To != state.QuotaInstance ||
+  len(intent.Proofs) > maxQuotaHandoffProofs || len(intent.Digest) != 64 {
+  return errors.New("snell: invalid persisted quota handoff intent")
+ }
+ previous := ""
+ for _, proof := range intent.Proofs {
+  if !controlTokenPattern.MatchString(proof.GrantID) || proof.UserID <= 0 || proof.RawUsed < 0 ||
+   (previous != "" && proof.GrantID <= previous) {
+   return errors.New("snell: invalid persisted quota handoff proof")
+  }
+  previous = proof.GrantID
+ }
+ if quotaHandoffProofDigest(intent.Proofs) != intent.Digest {
+  return errors.New("snell: quota handoff proof digest mismatch")
+ }
+ if !intent.Accepted {
+  expected, err := quotaHandoffProofs(state)
+  if err != nil || quotaHandoffProofDigest(expected) != intent.Digest {
+   return errors.New("snell: pending quota handoff no longer matches durable admissions")
+  }
+ }
+ return nil
+}
 
 // Record the exact cumulative authorization before any local runtime is
 // allowed to use it. An old process may have consumed uncheckpointed bytes;
@@ -99,6 +196,10 @@ func(a *AccountingReporter) MarkQuotaClean(final map[string]QuotaFinalUsage)erro
   next.QuotaAdmissions[g]=v
  }
  for g:=range final{v,ok:=a.state.QuotaAdmissions[g];if !ok||v.Generation!=a.state.Generation{return errors.New("snell: unexpected final quota binding")}}
+ if a.client.quotaReservation{
+  if _,err:=quotaHandoffProofs(next);err!=nil{return err}
+  next.QuotaHandoff=nil
+ }
  next.QuotaClean=true
  if err:=a.save(next);err!=nil{return err}
  a.pausedQuota=true
@@ -120,47 +221,55 @@ func(a *AccountingReporter) ProvePausedQuotaGrant(uid int64,grant string)error{
  return a.save(next)
 }
 
-// Consume the previous panel owner once. Identical retries carry the same
-// fsynced new owner and proofs. If the response is lost and the process
-// crashes, we do not recreate the handoff or reclaim uncertain quota.
-func(a *AccountingReporter) ResumeQuotaControl(ctx context.Context)(*ControlClient,error){
+// ResumeQuotaControl replays the exact fsynced handoff intent. If the panel
+// committed but its ACK was lost, a process restart sends the same owner pair
+// and byte-for-byte proof set. A committed intent is persisted before runtime
+// admission; a later dirty restart is blocked rather than reusing that owner.
+func(a *AccountingReporter)ResumeQuotaControl(ctx context.Context)(*ControlClient,error){
  a.drainMu.Lock();defer a.drainMu.Unlock()
  a.mu.Lock()
  if !a.client.quotaReservation||!a.begun||a.poisoned||a.lock==nil||a.pausedQuota{
   a.mu.Unlock();return nil,errors.New("snell: quota handoff unavailable")
  }
  if a.quotaHandoffDone{a.mu.Unlock();return a.QuotaControlForRun()}
- type proof struct{
-  GrantID string `json:"grant_id"`
-  UserID int64 `json:"user_id"`
-  RawUsed int64 `json:"raw_used"`
+ if !a.resumedQuota||a.state.QuotaHandoff==nil||a.state.QuotaHandoff.Accepted{
+  a.mu.Unlock();return nil,ErrQuotaRecoveryRequired
  }
- proofs:=make([]proof,0,len(a.state.QuotaAdmissions))
- for g,v:=range a.state.QuotaAdmissions{
-  if _,blocked:=a.state.Blocked[g];blocked{continue}
-  proofs=append(proofs,proof{g,v.UserID,v.RawUsed})
- }
- sort.Slice(proofs,func(i,j int)bool{return proofs[i].GrantID<proofs[j].GrantID})
- from,to:=a.previousQuotaInstance,a.state.QuotaInstance
+ if err:=validateQuotaHandoffIntent(a.state);err!=nil{a.mu.Unlock();return nil,err}
+ intent:=*a.state.QuotaHandoff
+ intent.Proofs=append([]quotaHandoffProof(nil),intent.Proofs...)
  a.mu.Unlock()
- if len(proofs)>2000||!reportIDPattern.MatchString(from)||!reportIDPattern.MatchString(to)||from==to{
-  return nil,errors.New("snell: invalid quota handoff capacity or identity")
- }
+
  request:=struct{
   NodeID int64 `json:"node_id"`
   From string `json:"from_instance"`
   To string `json:"to_instance"`
-  Proofs []proof `json:"proofs"`
- }{a.client.nodeID,from,to,proofs}
+  Proofs []quotaHandoffProof `json:"proofs"`
+ }{a.client.nodeID,intent.From,intent.To,intent.Proofs}
  var last error
  for i:=0;i<3;i++{
   if ctx.Err()!=nil{return nil,ctx.Err()}
   var out struct{From string `json:"from_instance"`;To string `json:"to_instance"`;Accepted bool `json:"accepted"`}
   last=a.client.post(ctx,"quota/handoff",request,&out)
   if last==nil{
-   if !out.Accepted||out.From!=from||out.To!=to{return nil,errors.New("snell: quota handoff response mismatch")}
+   if !out.Accepted||out.From!=intent.From||out.To!=intent.To{
+    return nil,errors.New("snell: quota handoff response mismatch")
+   }
    a.mu.Lock()
-   if a.poisoned||a.lock==nil||a.state.QuotaInstance!=to||a.pausedQuota{a.mu.Unlock();return nil,errors.New("snell: quota handoff state changed")}
+   if a.poisoned||a.lock==nil||a.state.QuotaInstance!=intent.To||a.pausedQuota{
+    a.mu.Unlock();return nil,errors.New("snell: quota handoff state changed")
+   }
+   current:=a.state.QuotaHandoff
+   if current==nil||current.From!=intent.From||current.To!=intent.To||current.Digest!=intent.Digest{
+    a.mu.Unlock();return nil,errors.New("snell: durable quota handoff intent changed")
+   }
+   if !current.Accepted{
+    next:=a.state
+    accepted:=*current
+    accepted.Accepted=true
+    next.QuotaHandoff=&accepted
+    if err:=a.save(next);err!=nil{a.mu.Unlock();return nil,err}
+   }
    a.quotaHandoffDone=true
    a.mu.Unlock()
    return a.QuotaControlForRun()
@@ -169,3 +278,4 @@ func(a *AccountingReporter) ResumeQuotaControl(ctx context.Context)(*ControlClie
  }
  return nil,last
 }
+
