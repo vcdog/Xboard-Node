@@ -40,7 +40,7 @@ func TestMachineRecoveryReplaysExactPendingReceiptAndRetainsMarker(t *testing.T)
 		}
 		var request struct {
 			snell.TrafficReport
-			Isolate bool \`json:"isolate"\`
+			Isolate bool `json:"isolate"`
 		}
 		if json.NewDecoder(r.Body).Decode(&request) != nil || !request.Isolate || request.NodeID != 11 {
 			w.WriteHeader(http.StatusBadRequest)
