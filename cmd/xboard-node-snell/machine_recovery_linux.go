@@ -20,6 +20,15 @@ import (
 
 const machineRecoveryMarkerText = "Unclean if retained; review all node accounting state before manual recovery.\n"
 const machineChildConfigName = "machine-child.json"
+const maxMachineRecoveryChildren = 256
+
+type machineRecoveryChild struct {
+	id       int64
+	dir      string
+	client   *snell.ControlClient
+	reporter *snell.AccountingReporter
+	before   snell.AccountingSummary
+}
 
 // lockMachineRecovery takes the same exclusive lock as machine-run without
 // creating or consuming the recovery marker. A concurrent supervisor start
@@ -71,10 +80,26 @@ func machineRecoverySummary(dir, origin string, scope, node int64) (snell.Accoun
 	return summary, nil
 }
 
-// recoverMachinePending replays only reports already committed to each
-// child's fsynced traffic-state.json. It never starts a listener, creates a
-// new report, resets a tracker baseline, changes a quota owner, or removes
-// the Machine recovery marker. Uncheckpointed bytes remain unknown.
+// closeMachineRecoveryReporters releases every child writer lock, including
+// locks acquired before a later child's preflight failed.
+func closeMachineRecoveryReporters(children []machineRecoveryChild) error {
+	var result error
+	for i := len(children) - 1; i >= 0; i-- {
+		if children[i].reporter == nil {
+			continue
+		}
+		result = errors.Join(result, children[i].reporter.Close())
+		children[i].reporter = nil
+	}
+	return result
+}
+
+// recoverMachinePending is a two-phase recovery barrier. Phase one validates
+// every child config and acquires every child accounting lock before any
+// network request is sent. Phase two replays the existing fsynced reports.
+// A later network failure may leave an earlier child drained; retry is safe
+// because each report retains its immutable ID and the panel receipt is
+// idempotent. The Machine marker is never cleared here.
 func recoverMachinePending(c settings, out io.Writer) error {
 	if c.NodeID != 0 || c.NativeMachineID <= 0 || c.Ingress != nil {
 		return errors.New("Machine recovery requires the installed Machine configuration")
@@ -115,7 +140,13 @@ func recoverMachinePending(c settings, out io.Writer) error {
 		fmt.Fprintln(out, "No child ledgers found; Machine recovery marker retained.")
 		return nil
 	}
+	if len(children) > maxMachineRecoveryChildren {
+		return fmt.Errorf("Machine recovery found %d child ledgers; limit is %d; no replay attempted", len(children), maxMachineRecoveryChildren)
+	}
 
+	// Phase one-A: validate all immutable child-to-Machine bindings before
+	// opening writers or contacting the panel.
+	plans := make([]machineRecoveryChild, 0, len(children))
 	for _, item := range children {
 		configPath := filepath.Join(item.dir, machineChildConfigName)
 		child, client, loadErr := loadMode(configPath, false)
@@ -127,33 +158,60 @@ func recoverMachinePending(c settings, out io.Writer) error {
 			child.StateDir != item.dir || child.TokenFile != c.TokenFile ||
 			child.CAFile != c.CAFile || child.RefreshSeconds != c.RefreshSeconds ||
 			child.SampleMilliseconds != c.SampleMilliseconds || child.Watch != c.Watch ||
-			child.Devices != c.Devices || child.EnableUDP != c.EnableUDP ||
+			child.Devices != c.Devices || child.EnableUDP != c.EnableUDP || child.Ingress != nil ||
 			!client.IsBillingPreview() || !client.IsIsolationPreview() {
 			return fmt.Errorf("node %d child configuration does not match its parent Machine", item.id)
 		}
-
-		before, summaryErr := machineRecoverySummary(item.dir, c.PanelURL, c.ScopeID, item.id)
-		if summaryErr != nil {
-			return fmt.Errorf("node %d: %w", item.id, summaryErr)
-		}
-		reporter, openErr := snell.OpenAccountingReporter(client, item.dir)
-		if openErr != nil {
-			return fmt.Errorf("node %d accounting writer unavailable; legacy or active state requires separate review", item.id)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		drainErr := reporter.Drain(ctx)
-		cancel()
-		closeErr := reporter.Close()
-		if drainErr != nil || closeErr != nil {
-			return fmt.Errorf("node %d pending receipt replay failed; original checkpoint retained", item.id)
-		}
-		after, summaryErr := machineRecoverySummary(item.dir, c.PanelURL, c.ScopeID, item.id)
-		if summaryErr != nil || after.PendingReports != 0 {
-			return fmt.Errorf("node %d still has unresolved pending receipts", item.id)
-		}
-		fmt.Fprintf(out, "node %d: pending reports %d -> 0; checkpoint retained\n", item.id, before.PendingReports)
+		plans = append(plans, machineRecoveryChild{id: item.id, dir: item.dir, client: client})
 	}
-	fmt.Fprintln(out, "Durable pending receipts replayed. Machine recovery marker retained; service remains blocked.")
+
+	// Phase one-B: acquire every accounting writer lock and validate every
+	// checkpoint. No child is drained until the entire set passes preflight.
+	defer func() { _ = closeMachineRecoveryReporters(plans) }()
+	for i := range plans {
+		reporter, openErr := snell.OpenAccountingReporter(plans[i].client, plans[i].dir)
+		if openErr != nil {
+			_ = closeMachineRecoveryReporters(plans)
+			return fmt.Errorf("node %d accounting writer unavailable; no receipt replay attempted", plans[i].id)
+		}
+		plans[i].reporter = reporter
+		before, summaryErr := machineRecoverySummary(plans[i].dir, c.PanelURL, c.ScopeID, plans[i].id)
+		if summaryErr != nil {
+			_ = closeMachineRecoveryReporters(plans)
+			return fmt.Errorf("node %d: %w; no receipt replay attempted", plans[i].id, summaryErr)
+		}
+		plans[i].before = before
+	}
+
+	// Phase two: locks for all children remain held for the complete replay.
+	// A network failure can produce a partial drain, but never an unsafe
+	// restart; a later run reuses the same Report IDs for unresolved receipts.
+	for i := range plans {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		drainErr := plans[i].reporter.Drain(ctx)
+		cancel()
+		if drainErr != nil {
+			closeErr := closeMachineRecoveryReporters(plans)
+			return errors.Join(
+				fmt.Errorf("node %d pending receipt replay failed; original checkpoint retained", plans[i].id),
+				closeErr,
+			)
+		}
+		after, summaryErr := machineRecoverySummary(plans[i].dir, c.PanelURL, c.ScopeID, plans[i].id)
+		if summaryErr != nil || after.PendingReports != 0 {
+			closeErr := closeMachineRecoveryReporters(plans)
+			return errors.Join(
+				fmt.Errorf("node %d still has unresolved or unreadable pending receipts", plans[i].id),
+				closeErr,
+			)
+		}
+		fmt.Fprintf(out, "node %d: pending reports %d -> 0; checkpoint retained\n", plans[i].id, plans[i].before.PendingReports)
+	}
+	if err = closeMachineRecoveryReporters(plans); err != nil {
+		return errors.New("one or more child accounting locks did not close cleanly; Machine marker retained")
+	}
+	fmt.Fprintln(out, "All child ledgers passed preflight and durable pending receipts were replayed.")
+	fmt.Fprintln(out, "Machine recovery marker retained; service remains blocked.")
 	fmt.Fprintln(out, "This operation does not recover traffic bytes that were not checkpointed before the crash.")
 	return nil
 }
