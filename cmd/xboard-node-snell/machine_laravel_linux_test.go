@@ -501,6 +501,28 @@ func TestM6RealLaravelMachineRecoveryReplay(t *testing.T) {
 	if err = machineLock.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// The committed receipt is already visible to the read-only audit even
+	// though the Node has not received its ACK. The audit must leave the
+	// pending report and the recovery marker intact.
+	beforeAudit, err := machineRecoverySummary(child.StateDir, c.PanelURL, c.ScopeID, int64(nodeID))
+	if err != nil || beforeAudit.PendingReports != 1 || len(beforeAudit.PendingDetails) != 1 {
+		t.Fatal("lost ACK checkpoint missing", err)
+	}
+	p := beforeAudit.PendingDetails[0]
+	ref := snell.BillingPendingReportRef{NodeID: int64(nodeID), ReportID: p.ReportID, Digest: p.Digest}
+	refs := []snell.BillingPendingReportRef{ref}
+	audit, err := client.BillingReconcile(ctx, []int64{int64(nodeID)}, "", refs)
+	if err != nil || audit.Status != "balanced" || len(audit.PendingReports) != 1 ||
+		audit.PendingReports[0].Status != "committed_charged" ||
+		len(audit.Nodes) != 1 || audit.Nodes[0].ReceiptCounts.Total != 1 ||
+		audit.Nodes[0].ExpectedUpload != 7 || audit.Nodes[0].ExpectedDownload != 13 {
+		t.Fatal("real Laravel read-only reconciliation did not identify the committed lost ACK", audit, err)
+	}
+	stillPending, err := machineRecoverySummary(child.StateDir, c.PanelURL, c.ScopeID, int64(nodeID))
+	if err != nil || stillPending.PendingReports != 1 || len(stillPending.PendingDetails) != 1 ||
+		stillPending.PendingDetails[0] != p {
+		t.Fatal("audit mutated the pending ledger", err)
+	}
 	var output strings.Builder
 	if err = recoverMachinePending(c, &output); err != nil {
 		t.Fatal("real Laravel receipt recovery failed", err)
@@ -515,6 +537,14 @@ func TestM6RealLaravelMachineRecoveryReplay(t *testing.T) {
 		month.Nodes[0].Upload != 7 || month.Nodes[0].Download != 13 {
 		t.Fatal("native monthly totals do not match one committed receipt", month, err)
 	}
+	audit, err = client.BillingReconcile(ctx, []int64{int64(nodeID)}, month.Month, refs)
+	if err != nil || audit.Status != "balanced" || len(audit.Nodes) != 1 ||
+		audit.Nodes[0].ReceiptCounts.Total != 1 || audit.Nodes[0].ExpectedUpload != 7 ||
+		audit.Nodes[0].ExpectedDownload != 13 || len(audit.PendingReports) != 1 ||
+		audit.PendingReports[0].Status != "committed_charged" {
+		t.Fatal("replayed receipt did not remain balanced after lost ACK recovery", audit, err)
+	}
+	t.Log("PASS R2.4 real Laravel lost ACK audit is read-only and remains balanced after replay")
 	state, err := machineRecoverySummary(child.StateDir, c.PanelURL, c.ScopeID, int64(nodeID))
 	if err != nil || state.PendingReports != 0 {
 		t.Fatal("pending report remains after replay", state, err)

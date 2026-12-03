@@ -184,7 +184,10 @@ func TestM6RealLaravelManagedNode(t *testing.T){
  if v.Inventory!="authenticated"||v.Nodes[0].Admission!="not_admitted"||v.Nodes[0].Runtime!=nil||
     v.Nodes[0].Accounting==nil||v.Nodes[0].Accounting.PendingReports!=0||
     v.PanelBillingStatus!="available"||v.PanelBilling==nil||len(v.PanelBilling.Nodes)!=1||
-    v.PanelBilling.Nodes[0].Upload!=4||v.PanelBilling.Nodes[0].Download!=4{
+    v.PanelBilling.Nodes[0].Upload!=4||v.PanelBilling.Nodes[0].Download!=4||
+    v.PanelReconciliation==nil||v.PanelReconciliation.Status!="balanced"||len(v.PanelReconciliation.Nodes)!=1||
+    v.PanelReconciliation.Nodes[0].ReceiptUpload!=4||v.PanelReconciliation.Nodes[0].ReceiptDownload!=4||
+    !v.PanelReconciliation.Nodes[0].EvidenceComplete{
   t.Fatal("CLI stopped/retired state or raw native monthly statistics mismatch")
  }
  t.Log("PASS compiled CLI observes actual listener, retired accounting and raw monthly statistics; no credential/grant disclosure")
