@@ -42,8 +42,24 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
  proxy:=httputil.NewSingleHostReverseProxy(upstream)
  transport:=http.DefaultTransport.(*http.Transport).Clone();transport.Proxy=nil
  proxy.Transport=transport;defer transport.CloseIdleConnections()
- var holdSecond,withheld atomic.Bool
+ var holdSecond,withheld,dropHandoffACK atomic.Bool
+ var handoffResponses atomic.Int32
  server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  // Let the real Laravel transaction commit, then deliberately lose the
+  // first three successful handoff ACKs. A later process must replay the
+  // same durable intent and receive the panel's idempotent duplicate ACK.
+  if dropHandoffACK.Load()&&r.URL.Path=="/api/v2/server/snell/native/quota/handoff"&&
+   r.Header.Get("Authorization")=="Bearer "+f.ScopeTokens[0]{
+   recorder:=httptest.NewRecorder()
+   proxy.ServeHTTP(recorder,r)
+   if recorder.Code>=200&&recorder.Code<300&&handoffResponses.Add(1)<=3{
+    w.WriteHeader(http.StatusServiceUnavailable);return
+   }
+   for key,values:=range recorder.Header(){for _,value:=range values{w.Header().Add(key,value)}}
+   w.WriteHeader(recorder.Code)
+   _,_=w.Write(recorder.Body.Bytes())
+   return
+  }
   // Fault injection applies only to the disposable CI second scope's
   // drain ACK; the actual Laravel accounting responses are untouched.
   if holdSecond.Load()&&r.URL.Path=="/api/v2/server/snell/native/drain/ack"&&r.Header.Get("Authorization")=="Bearer "+f.ScopeTokens[1]{
@@ -145,13 +161,41 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
  clean,e:=os.ReadFile(filepath.Join(dirs[0],"traffic-state.json"));if e!=nil{t.Fatal("clean checkpoint read")}
  copiedDir:=t.TempDir();if e=os.Chmod(copiedDir,0700);e!=nil{t.Fatal(e)}
  if e=os.WriteFile(filepath.Join(copiedDir,"traffic-state.json"),clean,0600);e!=nil{t.Fatal(e)}
+ dropHandoffACK.Store(true)
  startNode(0)
- wait("real orderly restart did not restore allowance",func()bool{
+ // The panel commits the first handoff and returns 200, but the proxy hides
+ // all three retry ACKs. The node must stop with the original intent intact.
+ select{
+ case runErr:=<-done[0]:
+  if runErr==nil||runErr.Error()==context.Canceled.Error(){t.Fatal("lost-ACK restart unexpectedly stayed healthy")}
+  stops[0]=nil
+ case <-time.After(12*time.Second):
+  t.Fatal("lost-ACK node did not stop after bounded retries")
+ }
+ if handoffResponses.Load()!=3{t.Fatalf("expected three committed-but-unacknowledged handoffs, got %d",handoffResponses.Load())}
+ rawIntent,e:=os.ReadFile(filepath.Join(dirs[0],"traffic-state.json"));if e!=nil{t.Fatal(e)}
+ var pending struct{
+  QuotaInstance string `json:"quota_instance"`
+  Handoff *struct{From string `json:"from_instance"`;To string `json:"to_instance"`;Digest string `json:"digest"`;Accepted bool `json:"accepted"`} `json:"quota_handoff"`
+ }
+ if json.Unmarshal(rawIntent,&pending)!=nil||pending.Handoff==nil||pending.Handoff.Accepted||
+  pending.Handoff.To!=pending.QuotaInstance||pending.Handoff.From==pending.Handoff.To||len(pending.Handoff.Digest)!=64{
+  t.Fatal("lost-ACK restart did not retain exact durable handoff intent")
+ }
+ dropHandoffACK.Store(false)
+ startNode(0)
+ wait("real Laravel lost-ACK replay did not restore allowance",func()bool{
   if !boxes[0].IsRunning(){return false}
   s:=boxes[0];s.mu.RLock();defer s.mu.RUnlock()
   for _,u:=range s.users{if u.ID==6{return u.SnellQuotaRawLimit==40&&u.SnellQuotaBaseUsed==8}}
   return false
  })
+ rawAccepted,e:=os.ReadFile(filepath.Join(dirs[0],"traffic-state.json"));if e!=nil{t.Fatal(e)}
+ var accepted struct{QuotaInstance string `json:"quota_instance"`;Handoff *struct{To string `json:"to_instance"`;Accepted bool `json:"accepted"`} `json:"quota_handoff"`}
+ if json.Unmarshal(rawAccepted,&accepted)!=nil||accepted.Handoff==nil||!accepted.Handoff.Accepted||
+  accepted.Handoff.To!=pending.Handoff.To||accepted.QuotaInstance!=pending.QuotaInstance{
+  t.Fatal("real Laravel duplicate ACK did not persist the same accepted handoff")
+ }
  _,_,_,slotA=user(0,6);_,_,_,slotOther=user(0,7)
  if !boxes[1].IsRunning(){t.Fatal("healthy second node stopped")}
  copied,e:=snellcfg.OpenAccountingReporter(clients[0],copiedDir);if e!=nil{t.Fatal(e)}
