@@ -256,7 +256,7 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
  rawDrain,e:=os.ReadFile(filepath.Join(dirs[1],"traffic-state.json"));if e!=nil{t.Fatal("persisted drain checkpoint",e)}
  var drainCheckpoint struct{
   QuotaClean bool `json:"quota_clean"`
-  Blocked map[string]int64 `json:"blocked"`
+  Blocked map[string]int64 `json:"blocked_grants"`
   DrainProofs map[string]int64 `json:"drain_proofs"`
  }
  if json.Unmarshal(rawDrain,&drainCheckpoint)!=nil||!drainCheckpoint.QuotaClean{
@@ -266,7 +266,7 @@ func TestSnellPreviewM53LaravelQuotaUAT(t *testing.T){
  for grant,uid:=range drainCheckpoint.DrainProofs{
   if uid==6&&drainCheckpoint.Blocked[grant]==6{durableProof=true}
  }
- if !durableProof{t.Fatal("reset drain proof was not preserved with its blocked grant")}
+ if !durableProof{t.Fatalf("reset drain proof was not preserved with its blocked grant: quota_clean=%t blocked=%v drain_proofs=%v", drainCheckpoint.QuotaClean, drainCheckpoint.Blocked, drainCheckpoint.DrainProofs)}
  if x:=status();!x.Pending||x.Remaining!=1{t.Fatal("withheld node unexpectedly ACKed before restart",x)}
  // Restart from the exact same state directory. The new process must finish
  // its quota owner handoff, retain the old blocked grant and reuse the
