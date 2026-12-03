@@ -120,5 +120,14 @@ test ! -e /usr/local/bin/xbctl-snell
 test ! -e /etc/systemd/system/xboard-node-snell.service
 test -f "$state/retained-fixture"
 test -f "$conf/token"
+# Exercise the exact one-command wrapper with a disposable local bundle.
+rm -rf -- "$state" "$conf"
+XSE_INSTALL_CI=1 XSE_RELEASE_BUNDLE="$bundle" GITHUB_ACTIONS=true bash deploy/snell/install-snell.sh \
+  --panel "$panel" --token "$(cat "$fixture/token")" --scope-id 1 --machine-id 1 --ca-file "$fixture/ca.pem"
+test "$(systemctl is-active xboard-node-snell.service)" = active
+test "$(systemctl is-enabled xboard-node-snell.service)" = enabled
+"$ctl" service stop
+"$ctl" service disable
+"$ctl" uninstall --yes
 test "$official_before" = "$(official_snapshot)"
-echo 'PASS compiled CLI, native-style binding, actual systemd lifecycle, local TLS inventory, paired upgrade/rollback and state-preserving uninstall'
+echo 'PASS compiled CLI, native-style binding, actual systemd lifecycle, local TLS inventory, paired upgrade/rollback, state-preserving uninstall and one-command installer'

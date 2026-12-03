@@ -16,7 +16,7 @@ jobs:
       - run: go test -race -count=1 -v ./internal/snell
       - name: Early shell syntax gate
         run: |
-          for script in scripts/snell-dev2-node-psk.sh deploy/snell/install.sh deploy/snell/test-install.sh deploy/snell/test-migrate-legacy.sh; do bash -n "$script"; done
+          for script in scripts/snell-dev2-node-psk.sh deploy/snell/install.sh deploy/snell/install-snell.sh deploy/snell/test-install.sh deploy/snell/test-migrate-legacy.sh; do bash -n "$script"; done
       - name: Fast compiled CLI contract before core build
         run: go test -tags=xboard_snell_preview -race -count=1 -v ./internal/snellconfig ./internal/snellctl ./cmd/xbctl-snell
       - name: Actual ENOSPC on bounded disposable tmpfs
@@ -64,3 +64,46 @@ jobs:
           retention-days: 7
       - if: always()
         run: git diff --exit-code -- go.mod go.sum
+
+  publish-uat:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/snell-m69-r2-recovery'
+    needs: [control-contract, native-regression]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download amd64 bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: xboard-node-snell-linux-amd64-m6-candidate
+          path: ${{ runner.temp }}/snell-amd64
+      - name: Download arm64 bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: xboard-node-snell-linux-arm64-m6-candidate
+          path: ${{ runner.temp }}/snell-arm64
+      - name: Package immutable UAT assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/snell-amd64" && zip -q "$RUNNER_TEMP/xboard-node-snell-linux-amd64.zip" xboard-node-snell install.sh xbctl-snell xboard-node-snell.service snell-m6-executable.md SHA256SUMS.txt)
+          (cd "$RUNNER_TEMP/snell-arm64" && zip -q "$RUNNER_TEMP/xboard-node-snell-linux-arm64.zip" xboard-node-snell install.sh xbctl-snell xboard-node-snell.service snell-m6-executable.md SHA256SUMS.txt)
+          sha256sum "$RUNNER_TEMP"/xboard-node-snell-linux-*.zip
+      - name: Publish pinned UAT prerelease (not production)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=m6.9-uat-r2.5.3
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "UAT tag $tag already exists; refusing to replace an immutable candidate."
+            exit 1
+          fi
+          gh release create "$tag" \\
+            "$RUNNER_TEMP/xboard-node-snell-linux-amd64.zip" \\
+            "$RUNNER_TEMP/xboard-node-snell-linux-arm64.zip" \\
+            --target "$GITHUB_SHA" \\
+            --title "M6.9 UAT candidate R2.5.3" \\
+            --notes "Isolated UAT candidate only. Not production-ready. Node commit: $GITHUB_SHA. ARM64 is cross-build verified only." \\
+            --prerelease
