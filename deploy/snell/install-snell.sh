@@ -6,6 +6,7 @@ umask 077
 readonly repo="vcdog/Xboard-Node"
 readonly release_tag="m6.9-uat-r2.5.3"
 readonly unit="xboard-node-snell.service"
+readonly cli="/usr/local/bin/xbctl-snell"
 fail(){ echo "ERROR: $*" >&2; exit 1; }
 usage(){
   cat <<'HELP'
@@ -131,7 +132,7 @@ if [[ -n "$ca_input" ]]; then
   install -m 0600 -o root -g root -- "$ca_input" "$ca_file"
   bind_args+=(--ca-file "$ca_file")
 fi
-"$bundle/xbctl-snell" "${bind_args[@]}"
+"$cli" "${bind_args[@]}"
 "$cli" config check
 "$cli" service enable
 if ! "$cli" service start; then
