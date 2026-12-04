@@ -55,7 +55,7 @@ func TestM6MachineSupervisorWire(t *testing.T){
  for _,l:=range listeners{l.Close()}
  var mu sync.Mutex
  inventory:=[]int64{11,12}
- maintenance:=false;acknowledged:=false
+ maintenance:=false;acknowledged:=false;loadSeen:=false
  totals:=map[int64][2]int64{};seen:=map[string]string{}
  panel:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Header.Get("Authorization")!="Bearer "+strings.Repeat("a",64){w.WriteHeader(401);return}
@@ -63,6 +63,11 @@ func TestM6MachineSupervisorWire(t *testing.T){
   switch r.URL.Path{
   case "/api/v2/server/snell/native/inventory":
    _=json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"kind":"machine","native_machine_id":8,"nodes":inventory})
+  case "/api/v2/server/snell/native/machine/runtime":
+   var q struct{MachineID int64 `json:"machine_id"`;Runtime snell.MachineRuntime `json:"runtime"`}
+   if json.NewDecoder(r.Body).Decode(&q)!=nil||q.MachineID!=8||q.Runtime.MemoryTotal<=0||q.Runtime.DiskTotal<=0||q.Runtime.Children<0||q.Runtime.Children>2{w.WriteHeader(422);return}
+   loadSeen=true
+   _=json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"machine_id":8,"observed_at":time.Now().Unix(),"report_interval":10,"cache_ttl":300})
   case "/api/v2/server/snell/native/maintenance/check":
    if !maintenance{_ = json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"challenge":nil,"node_ids":[]int64{}});return}
    _ = json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"challenge":strings.Repeat("d",32),"node_ids":[]int64{11,12}})
@@ -139,6 +144,7 @@ func TestM6MachineSupervisorWire(t *testing.T){
  if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
  select{case e=<-done:stopped=true;if e!=nil{t.Fatal("machine stop",e,output.String())};case <-ctx.Done():t.Fatal("machine stop timeout")}
  mu.Lock();defer mu.Unlock()
+ if !loadSeen{t.Fatal("Machine load was never reported")}
  if totals[11]!=[2]int64{4,4}||totals[12]!=[2]int64{8,8}{t.Fatal("separate node accounting",totals)}
  if _,e=os.Stat(filepath.Join(c.StateDir,machineMarker));!os.IsNotExist(e){t.Fatal("clean marker retained",e)}
  for _,id:=range []int64{11,12}{

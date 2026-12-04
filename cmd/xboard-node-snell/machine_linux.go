@@ -169,6 +169,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
  }()
  exe,e:=os.Executable();if e!=nil{return e}
  tick:=time.NewTicker(c.Refresh());defer tick.Stop()
+ var sampler machineSampler
  for{
   ids,e:=client.MachineInventory(ctx,c.NativeMachineID)
   if ctx.Err()!=nil{return nil}
@@ -199,6 +200,8 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
     children[id]=child
    }
   }
+  // Diagnostic reporting is bounded and never decides admission or accounting.
+  if e==nil{sampler.report(ctx,c,client,children)}
   waiting:=true
   for waiting{
    select{
