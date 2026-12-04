@@ -7,6 +7,7 @@ import (
  "errors"
  "strconv"
  "sync"
+ "sync/atomic"
  "time"
 
  snellcfg "github.com/cedar2025/xboard-node/internal/snell"
@@ -40,6 +41,7 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
  bindings:=map[int]snellcfg.AccountingBinding{}
  slots:=map[string]int{}
  var grantMu,captureMu,readyMu sync.Mutex
+ var runtimeApplied atomic.Bool
  targets:=[]snellcfg.DrainTarget{}
  refreshHint:=make(chan struct{},1)
  beforeApply:=func(snapshot *snellcfg.Snapshot)error{
@@ -111,20 +113,25 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
   telemetryDone:=make(chan struct{})
   go func(){
    defer close(telemetryDone)
-   ticker:=time.NewTicker(15*time.Second);defer ticker.Stop()
+   interval:=snellcfg.DefaultRuntimeInterval
+   timer:=time.NewTimer(time.Second);defer timer.Stop()
    for {
-    select {case <-runCtx.Done():return;case <-ticker.C:}
-    ct:=s.connTrackerSafe()
-    if ct==nil||!s.IsRunning(){continue}
+    select {case <-runCtx.Done():return;case <-timer.C:}
     grantMu.Lock()
     bound:=make(map[int]snellcfg.AccountingBinding,len(bindings))
     for slot,b:=range bindings{bound[slot]=b}
     grantMu.Unlock()
-    users,connections,ok:=ct.snellRuntimeCounts(bound)
-    if !ok {continue}
+    users,metrics,ok:=s.snellNativeRuntime(bound,runtimeApplied.Load())
+    if !ok{
+     // Bootstrap/reload without a trustworthy sample: retry without
+     // publishing fictitious zeros or generating panel requests.
+     timer.Reset(5*time.Second);continue
+    }
     requestCtx,stop:=context.WithTimeout(runCtx,3*time.Second)
-    _=client.ReportRuntime(requestCtx,users,connections)
+    next,e:=client.ReportRuntimeMetrics(requestCtx,users,metrics)
     stop()
+    if e==nil{interval=next}
+    timer.Reset(interval)
    }
   }()
   defer func(){cancel();<-telemetryDone}()
@@ -154,6 +161,7 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
   return nil
  }
  afterApply:=func(snapshot snellcfg.Snapshot)error{
+  runtimeApplied.Store(true)
   if client.IsDeviceSyncPreview(){select{case deviceWake<-struct{}{}:default:}}
   if !client.IsResetDrainPreview(){return nil}
   readyMu.Lock();targets=append([]snellcfg.DrainTarget(nil),(*snapshot.DrainTargets)...);readyMu.Unlock()

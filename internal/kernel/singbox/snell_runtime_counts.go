@@ -2,23 +2,45 @@ package singbox
 
 import snellcfg "github.com/cedar2025/xboard-node/internal/snell"
 
-// Each grant has its own counter slot. Count distinct native user IDs,
-// not slots, IPs or authorized users. TCP and UDP tracked sessions both count.
-func(t *ConnTracker) snellRuntimeCounts(bindings map[int]snellcfg.AccountingBinding)(int,int,bool){
+// Each grant has its own counter slot. Merge by real native UID,
+// not grant slot, source IP or authorized-user count.
+func(t *ConnTracker) snellRuntimeObservation(bindings map[int]snellcfg.AccountingBinding)(int,int,int,bool){
  t.usersMu.RLock()
  defer t.usersMu.RUnlock()
  users:=map[int64]bool{}
+ ipUsers:=map[int64]bool{}
  connections:=0
  for slot,stats:=range t.users {
   stats.mu.RLock()
-  count:=stats.connCount
+  count,hasIP:=stats.connCount,len(stats.ips)>0
   stats.mu.RUnlock()
   if count==0 {continue}
   b,ok:=bindings[slot]
-  if !ok||b.UserID<=0||count<0||count>1000000-connections{return 0,0,false}
+  if !ok||b.UserID<=0||count<0||count>1000000-connections{return 0,0,0,false}
   users[b.UserID]=true
+  if hasIP{ipUsers[b.UserID]=true}
   connections+=count
-  if len(users)>2000{return 0,0,false}
+  if len(users)>2000{return 0,0,0,false}
  }
- return len(users),connections,true
+ return len(users),len(ipUsers),connections,true
+}
+
+func(t *ConnTracker) snellRuntimeCounts(bindings map[int]snellcfg.AccountingBinding)(int,int,bool){
+ users,_,connections,ok:=t.snellRuntimeObservation(bindings)
+ return users,connections,ok
+}
+
+// Pair the actual tracker with the applied user list under the same kernel
+// lock. Do not report zeros before the first authoritative snapshot applied.
+func(s *SingBox) snellNativeRuntime(bindings map[int]snellcfg.AccountingBinding,applied bool)(int,snellcfg.RuntimeMetrics,bool){
+ s.mu.RLock();defer s.mu.RUnlock()
+ if !applied{return 0,snellcfg.RuntimeMetrics{},false}
+ if s.box==nil{return 0,snellcfg.RuntimeMetrics{},true}
+ if s.connTracker==nil{return 0,snellcfg.RuntimeMetrics{},false}
+ u,ip,c,ok:=s.connTracker.snellRuntimeObservation(bindings)
+ if !ok{return 0,snellcfg.RuntimeMetrics{},false}
+ authorized:=map[int]bool{}
+ for _,user:=range s.users{authorized[user.ID]=true}
+ if len(authorized)>2000{return 0,snellcfg.RuntimeMetrics{},false}
+ return u,snellcfg.RuntimeMetrics{ActiveUsers:ip,ActiveConnections:c,TotalUsers:len(authorized),KernelStatus:true},true
 }
