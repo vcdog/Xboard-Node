@@ -196,6 +196,18 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
   }
  }
  for _,id:=range ids{waitPort(ports[id],true)}
+ detailRoute:=admin+"/snell/product/machine/status?machine_id="+fmt.Sprint(int64(machine))
+ deadlineLoad:=time.Now().Add(10*time.Second)
+ for{
+  detail:=call(detailRoute,fixture.AdminToken,nil,200)
+  if load,ok:=detail["snell_load"].(map[string]any);ok{
+   mem,_:=load["mem_total"].(float64);disk,_:=load["disk_total"].(float64);rss,_:=load["component_rss_bytes"].(float64)
+   if mem>0&&disk>0&&rss>0&&load["child_processes"]==float64(nodeCount){break}
+  }
+  if time.Now().After(deadlineLoad){t.Fatal("actual supervisor load not visible in native Machine detail")}
+  select{case <-ctx.Done():t.Fatal("Machine test deadline");case <-time.After(100*time.Millisecond):}
+ }
+ t.Log("PASS real supervisor process load reaches native Machine detail")
  psks:=make(map[int64]string,nodeCount)
  mu.Lock()
  for _,id:=range ids{
@@ -277,6 +289,34 @@ func TestM6RealLaravelMachineSupervisor16Nodes(t *testing.T) {
  for _,id:=range ids{waitPort(ports[id],true)}
  inventory,e=machineClient.MachineInventory(ctx,int64(machine))
  if e!=nil||len(inventory)!=nodeCount{t.Fatal("reactivated Machine inventory",len(inventory),e)}
+ // No test-generated maintenance ACK: the running supervisor must stop,
+ // flush and reap all 16 real child ledgers and obtain their writer locks.
+ mu.Lock();oldGrant:=snapshots[first].Users[0].GrantID;mu.Unlock()
+ proposal:=call(product+"/maintenance/begin",fixture.AdminToken,map[string]any{
+  "scope_id":sid,"action":"policy","source_node_id":first,"source_revision":4,
+  "rate":"2.00","rate_time_enable":false,"rate_time_ranges":[]any{},"transfer_enable":"0",
+ },200)
+ opID,ok:=proposal["id"].(float64)
+ if !ok||proposal["state"]!="draining"{t.Fatal("policy drain not started")}
+ finish:=map[string]any{"scope_id":sid,"id":opID}
+ call(product+"/maintenance/finish",fixture.AdminToken,finish,409)
+ for _,id:=range ids{waitPort(ports[id],false)}
+ deadlineProof:=time.Now().Add(35*time.Second)
+ for{
+  state:=call(product+"/maintenance/status?scope_id="+fmt.Sprint(int64(sid)),fixture.AdminToken,nil,200)
+  if op,ok:=state["maintenance"].(map[string]any);ok&&op["state"]=="ready"&&op["proof_fresh"]==true{break}
+  if time.Now().After(deadlineProof){t.Fatal("actual supervisor did not attest all drained ledgers",output.String())}
+  select{case <-ctx.Done():t.Fatal("Machine test deadline");case <-time.After(300*time.Millisecond):}
+ }
+ changed:=call(product+"/maintenance/finish",fixture.AdminToken,finish,200)
+ if changed["policy_generation"]!=float64(1)||changed["revision"]!=float64(5){t.Fatal("audited policy not applied")}
+ for _,id:=range ids{waitPort(ports[id],true)}
+ mu.Lock();newGrant:=snapshots[first].Users[0].GrantID;mu.Unlock()
+ if oldGrant==newGrant{t.Fatal("new policy reused old grant")}
+ after,e:=machineClient.BillingMonth(ctx,ids,"")
+ if e!=nil||len(after.Nodes)!=nodeCount{t.Fatal("post-maintenance monthly accounting",e)}
+ for i,n:=range after.Nodes{if n!=summary.Nodes[i]{t.Fatalf("policy edit changed historical counters: %+v",n)}}
+ t.Log("PASS actual 16-child supervisor drain proof, audited policy application, fresh grant and unchanged historical counters")
  if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
  select{
  case e=<-done:stopped=true;if e!=nil{t.Fatal("Machine supervisor graceful stop",e,output.String())}
