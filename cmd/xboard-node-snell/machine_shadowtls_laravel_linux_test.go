@@ -149,7 +149,11 @@ func TestR5RealLaravelMachineTransport(t *testing.T){
   rows:=aCall("/index?limit=100",nil,200)["nodes"].([]any)
   for _,v:=range rows{r:=v.(map[string]any);if r["node_id"]==float64(b){
    rt,ok:=r["runtime"].(map[string]any);if !ok{return false};m,ok:=rt["metrics"].(map[string]any);if !ok{return false}
-   obs,ok:=m["applied_transport"].(map[string]any);return ok&&obs["mode"]=="shadowtls-v3"&&obs["generation"]==float64(1)
+   obs,ok:=m["applied_transport"].(map[string]any);if !ok||obs["mode"]!="shadowtls-v3"||obs["generation"]!=float64(1){return false}
+   o,ok:=obs["outer"].(map[string]any);if !ok{return false}
+   completed,ok:=o["handshake_completed_total"].(float64);if !ok||completed<1{return false}
+   accepted,ok:=o["accepted_total"].(float64);if !ok||accepted<completed{return false}
+   return true
   }};return false
  },20)
  t.Log("PASS real Machine plain and wrapped children, local port policy, encrypted configuration and generation-scoped runtime status")

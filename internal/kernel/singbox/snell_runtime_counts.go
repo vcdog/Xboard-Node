@@ -1,6 +1,9 @@
 package singbox
 
-import snellcfg "github.com/cedar2025/xboard-node/internal/snell"
+import (
+ "strconv"
+ snellcfg "github.com/cedar2025/xboard-node/internal/snell"
+)
 
 // Each grant has its own counter slot. Merge by real native UID,
 // not grant slot, source IP or authorized-user count.
@@ -48,6 +51,13 @@ func(s *SingBox) snellNativeRuntime(bindings map[int]snellcfg.AccountingBinding,
   if p.TransportGeneration!=nil{
    mode:="snell";if p.ShadowTLS!=nil{mode="shadowtls-v3"}
    m.AppliedTransport=&snellcfg.TransportObservation{Mode:mode,Generation:*p.TransportGeneration}
+   if p.ShadowTLS!=nil{
+    in,ok:=s.box.Inbound().Get("snell-"+strconv.FormatInt(p.NodeID,10));if !ok{return 0,snellcfg.RuntimeMetrics{},false}
+    source,ok:=in.(interface{ShadowTLSRuntimeMetrics()(uint64,uint64,uint64,uint64,uint64,uint64,uint64,bool)});if !ok{return 0,snellcfg.RuntimeMetrics{},false}
+    a,b,c,d,e,f,g,ok:=source.ShadowTLSRuntimeMetrics();if !ok{return 0,snellcfg.RuntimeMetrics{},false}
+    outer:=snellcfg.ShadowTLSMetrics{Active:a,Pending:b,Accepted:c,Completed:d,Failed:e,Canceled:f,Rejected:g}
+    if !outer.Valid(){return 0,snellcfg.RuntimeMetrics{},false};m.AppliedTransport.Outer=&outer
+   }
   }
  }
  return u,m,true

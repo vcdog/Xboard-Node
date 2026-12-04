@@ -40,6 +40,22 @@ type RuntimeMetrics struct {
 type TransportObservation struct {
  Mode string `json:"mode"`
  Generation int64 `json:"generation"`
+ Outer *ShadowTLSMetrics `json:"outer,omitempty"`
+}
+// Listener-local cumulative counts reset on process/listener restart.
+type ShadowTLSMetrics struct {
+ Active uint64 `json:"active"`
+ Pending uint64 `json:"pending"`
+ Accepted uint64 `json:"accepted_total"`
+ Completed uint64 `json:"handshake_completed_total"`
+ Failed uint64 `json:"handshake_failed_total"`
+ Canceled uint64 `json:"handshake_canceled_total"`
+ Rejected uint64 `json:"admission_rejected_total"`
+}
+func(m ShadowTLSMetrics) Valid()bool{
+ const max=uint64(9007199254740991)
+ return m.Active<=1000000&&m.Pending<=m.Active&&m.Accepted<=max&&m.Completed<=max&&m.Failed<=max&&m.Canceled<=max&&m.Rejected<=max&&
+  m.Accepted==m.Completed+m.Failed+m.Canceled+m.Pending&&m.Active-m.Pending<=m.Completed
 }
 const DefaultRuntimeInterval=60*time.Second
 
@@ -57,6 +73,7 @@ func(c *ControlClient) runtimeSample(users int,m RuntimeMetrics)(RuntimeSample,e
   return RuntimeSample{},errors.New("snell: invalid native runtime metrics")
  }
  if p:=m.AppliedTransport;p!=nil&&(!m.KernelStatus||c.shadowLab==nil||p.Generation<0||(p.Mode!="snell"&&p.Mode!="shadowtls-v3")||p.Mode=="shadowtls-v3"&&p.Generation==0){return RuntimeSample{},errors.New("snell: invalid applied transport")}
+ if p:=m.AppliedTransport;p!=nil&&p.Outer!=nil&&(p.Mode!="shadowtls-v3"||!p.Outer.Valid()){return RuntimeSample{},errors.New("snell: invalid outer transport metrics")}
  return RuntimeSample{c.nodeID,users,m.ActiveConnections,2,m},nil
 }
 // Explicit opt-in for compatible billing runners. The original watch API
