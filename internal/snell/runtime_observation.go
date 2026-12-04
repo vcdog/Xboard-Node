@@ -13,6 +13,7 @@ type RuntimeObservation struct {
  Listener bool `json:"kernel_listener_started"`
  AppliedAt int64 `json:"applied_at"`
  ExpiresAt int64 `json:"expires_at"`
+ Transport string `json:"transport,omitempty"`
 }
 func(c *ControlClient) WithRuntimeObserver(fn func(RuntimeObservation))*ControlClient{
  next:=*c;next.runtimeObserver=fn;return &next

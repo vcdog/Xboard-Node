@@ -67,7 +67,8 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   }
   if afterApply!=nil{if e:=afterApply(snapshot);e!=nil{return e}}
   ip:="127.0.0.1";if ingress!=nil{ip=ingress.ListenIP}
-  client.ObserveRuntime(snellcfg.RuntimeObservation{ScopeID:snapshot.ScopeID,NodeID:snapshot.NodeID,
+  transport:="";if shadow!=nil||snapshot.ShadowTLS!=nil{transport="shadowtls-v3"}
+  client.ObserveRuntime(snellcfg.RuntimeObservation{ScopeID:snapshot.ScopeID,NodeID:snapshot.NodeID,Transport:transport,
    Version:snapshot.Version,Mode:snapshot.Mode,ListenIP:ip,Port:snapshot.Port,Users:len(snapshot.Users),
    Listener:s.IsRunning(),AppliedAt:time.Now().Unix(),ExpiresAt:snapshot.Deadline.Unix()})
   return nil
@@ -80,9 +81,16 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
    next.ListenIP=ingress.ListenIP
    next.SnellPreview.Ingress=&model.SnellIngressPreviewSpec{ListenIP:ingress.ListenIP,SourceIP:ingress.SourceIP,TargetPort:ingress.TargetPort}
   }
-  if shadow!=nil{
-   if e:=shadow.ValidateNode(snapshot.Port,snapshot.DerivationKey);e!=nil{return e}
-   next.SnellPreview.ShadowTLS=&model.SnellShadowTLSPreviewSpec{Password:shadow.Password,HandshakePort:shadow.HandshakePort,TargetPort:shadow.TargetPort}
+  effectiveShadow:=shadow
+  if snapshot.ShadowTLS!=nil{
+   if shadow!=nil||ingress!=nil||udp||!client.IsIsolationPreview()||!client.IsBillingPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview(){
+    return errors.New("snell: incompatible managed ShadowTLS configuration")
+   }
+   candidate:=snapshot.ShadowTLS.Config();effectiveShadow=&candidate
+  }
+  if effectiveShadow!=nil{
+   if e:=effectiveShadow.ValidateNode(snapshot.Port,snapshot.DerivationKey);e!=nil{return e}
+   next.SnellPreview.ShadowTLS=&model.SnellShadowTLSPreviewSpec{Password:effectiveShadow.Password,HandshakePort:effectiveShadow.HandshakePort,TargetPort:effectiveShadow.TargetPort}
   }
   if spec!=nil&&!reflect.DeepEqual(spec,next){return errors.New("snell: preview config changed; restart required")}
   if beforeApply!=nil{if e:=beforeApply(&snapshot);e!=nil{return e}}

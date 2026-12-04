@@ -33,6 +33,7 @@ type Settings struct {
  Devices bool `json:"devices,omitempty"`
  EnableUDP bool `json:"enable_udp,omitempty"`
  Ingress *snell.IngressConfig `json:"ingress_preview,omitempty"`
+ ShadowLab *snell.ShadowTLSLab `json:"shadowtls_lab,omitempty"`
 }
 
 func AbsoluteClean(p string) bool {
@@ -86,6 +87,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
  if c.Ingress!=nil{
   if machine||c.EnableUDP||c.Ingress.Validate()!=nil{return c,nil,errors.New("invalid single-node private ingress preview")}
  }
+ if c.ShadowLab!=nil&&(c.EnableUDP||c.Ingress!=nil||c.ShadowLab.Validate()!=nil){return c,nil,errors.New("invalid local ShadowTLS lab settings")}
  if c.RefreshSeconds==0{if machine{c.RefreshSeconds=15}else{c.RefreshSeconds=10}}
  if c.SampleMilliseconds==0{if machine{c.SampleMilliseconds=5000}else{c.SampleMilliseconds=1000}}
  if c.RefreshSeconds<2||c.RefreshSeconds>15||c.SampleMilliseconds<100||c.SampleMilliseconds>5000||
@@ -103,6 +105,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
  if machine{
   client,e:=snell.NewMachineControlClientWithRoots(c.PanelURL,strings.TrimSpace(string(token)),c.ScopeID,roots)
   if e!=nil{return c,nil,errors.New("invalid panel HTTPS or scoped credential configuration")}
+  if c.ShadowLab!=nil{client,e=client.WithShadowTLSLab(*c.ShadowLab);if e!=nil{return c,nil,e}}
   return c,client,nil
  }
  client,e:=snell.NewControlClientWithRoots(c.PanelURL,strings.TrimSpace(string(token)),c.ScopeID,c.NodeID,roots)
@@ -111,6 +114,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
  if c.Ingress!=nil{client=client.IngressPreview(c.Ingress.ListenIP)}
  if c.Devices{client=client.NativeCompatibleDevicesPreview()}
  if c.Watch{client=client.WatchPreview()}
+ if c.ShadowLab!=nil{client,e=client.WithShadowTLSLab(*c.ShadowLab);if e!=nil{return c,nil,e}}
  return c,client,nil
 }
 

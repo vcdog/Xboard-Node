@@ -27,3 +27,44 @@ func(c ShadowTLSConfig) ValidateNode(port int,key string)error{
  }
  return nil
 }
+
+ // ShadowTLSLab is a local operator consent boundary, not a credential.
+ // Both ports are fixed to loopback in the kernel.
+ type ShadowTLSLab struct {
+  HandshakePort int `json:"handshake_port"`
+  TargetPort int `json:"target_port"`
+ }
+ func (v ShadowTLSLab) Validate() error {
+  if v.HandshakePort<1024||v.HandshakePort>65535||v.TargetPort<1024||v.TargetPort>65535||v.HandshakePort==v.TargetPort {
+   return errors.New("snell: invalid local ShadowTLS fixture ports")
+  }
+  return nil
+ }
+ type ShadowTLSOffer struct {
+  Password string `json:"password"`
+  HandshakePort int `json:"handshake_port"`
+  TargetPort int `json:"target_port"`
+ }
+ func (v ShadowTLSOffer) Config() ShadowTLSConfig {
+  return ShadowTLSConfig{Password:v.Password,HandshakePort:v.HandshakePort,TargetPort:v.TargetPort}
+ }
+ func(c *ControlClient) WithShadowTLSLab(v ShadowTLSLab)(*ControlClient,error){
+  if e:=v.Validate();e!=nil{return nil,e}
+  if c.ingressIP!=""||c.resetDrain||c.quotaReservation||(c.nodeID>0&&(!c.billing||!c.isolate)){
+   return nil,errors.New("snell: ShadowTLS lab requires compatible isolated accounting")
+  }
+  next:=*c;next.shadowLab=&v;return &next,nil
+ }
+ func(c *ControlClient) validateTransport(s Snapshot)error{
+  if c.shadowLab==nil {
+   if s.TransportContract!=0||s.ShadowTLS!=nil{return errors.New("snell: unrequested transport configuration")}
+   return nil
+  }
+  if s.TransportContract!=1{return errors.New("snell: ShadowTLS lab control contract required")}
+  if s.ShadowTLS==nil{return nil}
+  if s.ShadowTLS.HandshakePort!=c.shadowLab.HandshakePort||s.ShadowTLS.TargetPort!=c.shadowLab.TargetPort||
+   s.ShadowTLS.Config().ValidateNode(s.Port,s.DerivationKey)!=nil{
+   return errors.New("snell: ShadowTLS offer does not match local fixture policy")
+  }
+  return nil
+ }

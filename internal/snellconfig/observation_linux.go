@@ -60,7 +60,7 @@ func ReadObservation(dir string,scope,node int64,now time.Time)(Observation,erro
  if json.Unmarshal(b,&v)!=nil||v.ScopeID!=scope||v.NodeID!=node||
   v.AppliedAt<=0||v.AppliedAt>now.Unix()||v.ExpiresAt<=now.Unix()||
   v.ExpiresAt-v.AppliedAt>60||v.Users<0||v.Users>snell.MaxPSKPreviewUsers||
-  v.Port<1024||v.Port>65535||(v.Version!=5&&v.Version!=6)||
+  (v.Transport!=""&&v.Transport!="shadowtls-v3")||v.Port<1024||v.Port>65535||(v.Version!=5&&v.Version!=6)||
   (v.Mode!="default"&&v.Mode!="unshaped")||(v.Version==5&&v.Mode!="default"){
   return Observation{},errors.New("stale or invalid runtime observation")
  }
