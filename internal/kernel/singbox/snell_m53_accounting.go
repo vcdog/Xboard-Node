@@ -106,6 +106,29 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
   },deviceWake)}()
   defer func(){cancel();<-deviceDone}()
  }
+ // Advisory runtime measurements never participate in settlement or lease renewal.
+ if client.IsBillingPreview()&&client.IsIsolationPreview()&&!client.IsResetDrainPreview()&&!client.IsQuotaReservationPreview() {
+  telemetryDone:=make(chan struct{})
+  go func(){
+   defer close(telemetryDone)
+   ticker:=time.NewTicker(15*time.Second);defer ticker.Stop()
+   for {
+    select {case <-runCtx.Done():return;case <-ticker.C:}
+    ct:=s.connTrackerSafe()
+    if ct==nil||!s.IsRunning(){continue}
+    grantMu.Lock()
+    bound:=make(map[int]snellcfg.AccountingBinding,len(bindings))
+    for slot,b:=range bindings{bound[slot]=b}
+    grantMu.Unlock()
+    users,connections,ok:=ct.snellRuntimeCounts(bound)
+    if !ok {continue}
+    requestCtx,stop:=context.WithTimeout(runCtx,3*time.Second)
+    _=client.ReportRuntime(requestCtx,users,connections)
+    stop()
+   }
+  }()
+  defer func(){cancel();<-telemetryDone}()
+ }
  // A removal may return before the last transport I/O exits. Revisit
  // all applied targets on every sampling tick, not just on snapshot apply.
  // Only sealed/quiescent slots with a durable capture may produce proof.
