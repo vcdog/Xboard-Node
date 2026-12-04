@@ -6,6 +6,9 @@ import (
  "bytes"
  "context"
  "crypto/x509"
+ "crypto/tls"
+ "strings"
+ shadowtls "github.com/sagernet/sing-shadowtls"
  "encoding/json"
  "errors"
  "io"
@@ -84,7 +87,24 @@ func TestSnellPreviewM53LaravelMixedWireUAT(t *testing.T){
  defer v.Stop()
  s:=New(cfg());dir:=t.TempDir();if e=os.Chmod(dir,0700);e!=nil{t.Fatal(e)}
  done:=make(chan error,1)
- go func(){done<-s.RunM5AccountingLocal(ctx,client,dir,2*time.Second,100*time.Millisecond,false)}()
+ useShadow:=os.Getenv("XSE_R5_SHADOWTLS_CI")=="1"
+ var wrapper *shadowtls.Client
+ if useShadow{
+  decoy:=httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)}))
+  decoy.TLS=&tls.Config{MinVersion:tls.VersionTLS13,MaxVersion:tls.VersionTLS13}
+  decoy.StartTLS();defer decoy.Close()
+  cert:=decoy.Certificate();if len(cert.DNSNames)==0{t.Fatal("no fixture DNS SAN")}
+  trust:=x509.NewCertPool();trust.AddCert(cert)
+  outer:=strings.Repeat("bc",32)
+  tlsConfig:=&tls.Config{RootCAs:trust,ServerName:cert.DNSNames[0],MinVersion:tls.VersionTLS13,MaxVersion:tls.VersionTLS13}
+  wrapper,e=shadowtls.NewClient(shadowtls.ClientConfig{Version:3,Password:outer,StrictMode:true,
+    TLSHandshake:shadowtls.DefaultTLSHandshakeFunc(outer,tlsConfig),Logger:logger.NOP()})
+  if e!=nil{t.Fatal(e)}
+  cfg:=snellcfg.ShadowTLSConfig{Password:outer,HandshakePort:decoy.Listener.Addr().(*net.TCPAddr).Port,TargetPort:target.Addr().(*net.TCPAddr).Port}
+  go func(){done<-s.RunR5AccountingShadowTLS(ctx,client,dir,2*time.Second,100*time.Millisecond,cfg)}()
+ }else{
+  go func(){done<-s.RunM5AccountingLocal(ctx,client,dir,2*time.Second,100*time.Millisecond,false)}()
+ }
  defer func(){cancel();select{case e:=<-done:if e==nil||e.Error()!=context.Canceled.Error(){t.Errorf("Snell shutdown: %v",e)};case <-time.After(8*time.Second):t.Error("Snell shutdown timeout")}}()
  wait:=func(label string,f func()bool){t.Helper();until:=time.Now().Add(12*time.Second);for !f(){if time.Now().After(until){t.Fatal(label)};time.Sleep(100*time.Millisecond)}}
  wait("Snell not running",s.IsRunning)
@@ -98,7 +118,13 @@ func TestSnellPreviewM53LaravelMixedWireUAT(t *testing.T){
  a,e:=vc.DialConn(open("127.0.0.2","127.0.0.1:24020"),destination);if e!=nil{t.Fatal(e)};defer a.Close()
  psk,e:=snellcfg.IndependentPSK(19,11,snapshot.Users[0].UUID,snapshot.DerivationKey);if e!=nil{t.Fatal(e)}
  sc,e:=snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(psk),Mode:snellv6.ModeDefault});if e!=nil{t.Fatal(e)}
- dialSnell:=func(ip string)(net.Conn,error){return sc.DialConn(open(ip,"127.0.0.1:24019"),destination)}
+ dialSnell:=func(ip string)(net.Conn,error){
+  raw:=open(ip,"127.0.0.1:24019")
+  if wrapper!=nil{
+   c,e:=wrapper.DialContextConn(ctx,raw);if e!=nil{raw.Close();return nil,e};raw=c
+  }
+  return sc.DialConn(raw,destination)
+ }
  echo:=func(c net.Conn,payload string)error{
   _=c.SetDeadline(time.Now().Add(2*time.Second));if _,e:=c.Write([]byte(payload));e!=nil{return e}
   b:=make([]byte,len(payload));if _,e:=io.ReadFull(c,b);e!=nil{return e}
@@ -152,4 +178,5 @@ func TestSnellPreviewM53LaravelMixedWireUAT(t *testing.T){
  if e=echo(b,"ping");e==nil{t.Fatal("revoked Snell transport remained usable")}
  if users:=fetchNative();len(users)!=0{t.Fatal("native authorization still includes exhausted user")}
  t.Log("PASS actual mixed wire payloads share one weighted balance; native debit revokes Snell")
+ if useShadow{t.Log("PASS ShadowTLS v3 real tracked payloads, native shared device identity, durable MariaDB billing and native quota revocation")}
 }

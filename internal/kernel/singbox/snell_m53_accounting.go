@@ -18,7 +18,7 @@ import (
 // stops serving on reporting failure, and flushes on orderly shutdown.
 // No production CLI/dispatcher is registered.
 func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,udp bool)(retErr error){
- return s.runM5Accounting(ctx,client,dir,refresh,sample,udp,nil)
+ return s.runM5Accounting(ctx,client,dir,refresh,sample,udp,nil,nil)
 }
 
 // RunM6AccountingIngress is intentionally NOT a public generic proxy.
@@ -26,9 +26,16 @@ func(s *SingBox) RunM5AccountingLocal(ctx context.Context,client *snellcfg.Contr
 func(s *SingBox) RunM6AccountingIngress(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,ingress snellcfg.IngressConfig)error{
  if client==nil||ingress.Validate()!=nil||client.IngressIP()!=ingress.ListenIP||
   !client.IsIsolationPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview(){return errors.New("snell: restricted ingress not authorized")}
- return s.runM5Accounting(ctx,client,dir,refresh,sample,false,&ingress)
+ return s.runM5Accounting(ctx,client,dir,refresh,sample,false,&ingress,nil)
 }
-func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,udp bool,ingress *snellcfg.IngressConfig)(retErr error){
+// R5 loopback candidate reuses the unchanged durable settlement pipeline.
+// No public dispatcher, executable config, panel field or subscription gate.
+func(s *SingBox) RunR5AccountingShadowTLS(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,shadow snellcfg.ShadowTLSConfig)error{
+ if client==nil||shadow.Validate()!=nil||client.IngressIP()!=""||!client.IsIsolationPreview()||!client.IsBillingPreview()||
+  client.IsResetDrainPreview()||client.IsQuotaReservationPreview(){return errors.New("snell: restricted ShadowTLS not authorized")}
+ return s.runM5Accounting(ctx,client,dir,refresh,sample,false,nil,&shadow)
+}
+func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,udp bool,ingress *snellcfg.IngressConfig,shadow *snellcfg.ShadowTLSConfig)(retErr error){
  if client==nil||s.IsRunning()||sample<100*time.Millisecond||sample>5*time.Second{return errors.New("snell: invalid local accounting runner")}
  if client.IsDeviceSyncPreview()&&(!client.IsIsolationPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview()){return errors.New("snell: devices require native-compatible isolated accounting")}
  client=client.WithRuntimeWatch()
@@ -260,7 +267,7 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
  }
  // runM5Local invokes finish only after checking it owns a stopped box.
  // This caller already checked and owns this dedicated instance.
- err=s.runM5Control(runCtx,client,refresh,beforeApply,afterApply,finish,udp,refreshHint,ingress)
+ err=s.runM5Control(runCtx,client,refresh,beforeApply,afterApply,finish,udp,refreshHint,ingress,shadow)
  return errors.Join(retErr,err)
 }
 

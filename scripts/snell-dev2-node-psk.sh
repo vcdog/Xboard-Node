@@ -2,7 +2,7 @@
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 core=$(realpath "${1:?path to pinned sing-box checkout required}")
-expected=7c011db9784758099c8ad24f2d728a2b11fc7088
+expected=e385bded539bed2c9a31edee785606630a52954c
 test "$(git -C "$core" rev-parse HEAD)" = "$expected"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -11,11 +11,21 @@ git -C "$core" archive HEAD | tar -x -C "$tmp/core"
 git -C "$root" archive HEAD | tar -x -C "$tmp/node"
 cd "$tmp/core"
 bash scripts/snell-dev2-prepare-psk.sh
+# R5 CI-only client fixture correction. Server uses the original library
+# except for the client's TLS-record offset correction; exact source checked.
+if [[ "${XSE_R5_SHADOWTLS_CI:-0}" == "1" ]]; then
+  test "${GITHUB_ACTIONS:-}" = true
+  source=$(go mod download -json github.com/sagernet/sing-shadowtls@v0.2.1-0.20250503051639-fcd445d33c11 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d.get("Error"),d.get("Error"); print(d["Dir"])')
+  python3 "$root/scripts/prepare-r5-shadowtls.py" "$source"
+fi
 cd "$tmp/node"
 export GOWORK=off
 go mod edit -replace="github.com/sagernet/sing-box=$tmp/core"
 go mod edit -replace="github.com/sagernet/sing=$tmp/core/.snell-compat/sing"
 go mod edit -replace="github.com/sagernet/sing-snell=$tmp/core/.snell-compat/sing-snell"
+if [[ "${XSE_R5_SHADOWTLS_CI:-0}" == "1" ]]; then
+  go mod edit -replace="github.com/sagernet/sing-shadowtls=$tmp/core/.snell-compat/sing-shadowtls"
+fi
 if [[ "${XSE_HTTP_CI:-0}" == "1" && -n "${XSE_HTTP_FIXTURE:-}" ]]; then
   if [[ "${XSE_PRODUCT_HTTP_CI:-0}" == "1" ]]; then
     go build -mod=mod -tags=xboard_snell_preview -trimpath -ldflags "-X main.buildRevision=$(git -C "$root" rev-parse HEAD)" -o "$tmp/xboard-node-snell" ./cmd/xboard-node-snell

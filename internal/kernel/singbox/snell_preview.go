@@ -34,6 +34,11 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 			return snellcfg.PSKInbound{},errors.New("snell: invalid restricted private ingress")
 		}
 	}
+	if p:=n.SnellPreview.ShadowTLS;p!=nil{
+		c:=snellcfg.ShadowTLSConfig{Password:p.Password,HandshakePort:p.HandshakePort,TargetPort:p.TargetPort}
+		if c.ValidateNode(n.ServerPort,n.SnellPreview.DerivationKey)!=nil||n.SnellPreview.Ingress!=nil||n.SnellPreview.EnableUDP||
+			n.SnellPreview.QuotaReservation||n.ListenIP!="127.0.0.1"{return snellcfg.PSKInbound{},errors.New("snell: invalid restricted ShadowTLS preview")}
+	}
 	list := make([]snellcfg.User, len(users))
 	for i,u := range users { list[i] = snellcfg.User{ID:int64(u.ID), UUID:u.UUID} }
 	in,err:=snellcfg.BuildPSKPreview(snellcfg.PSKConfig{
@@ -42,6 +47,7 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 	}, list)
 	if err!=nil{return snellcfg.PSKInbound{},err}
 	if n.SnellPreview.Ingress!=nil{in.Listen=n.SnellPreview.Ingress.ListenIP}
+	if p:=n.SnellPreview.ShadowTLS;p!=nil{in.ShadowTLS=&snellcfg.ShadowTLSWire{Password:p.Password,HandshakePort:p.HandshakePort}}
 	// Preserve real UID/UUID for independent PSK derivation, but use a
 	// distinct internal authenticated name per grant counter slot.
 	aliases:=map[string]string{}
@@ -84,6 +90,16 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 			{"inbound":in.Tag,"action":"reject"},
 		}}
 	}
+	if p:=n.SnellPreview.ShadowTLS;p!=nil{
+		// Outer handshake is an operator-owned local TLS fixture. Only
+		// successfully inner-authenticated TCP can reach the local echo
+		// destination via the normal tracker, never arbitrary egress.
+		cfg["route"]=M{"final":"direct","rules":[]M{
+			{"inbound":in.Tag,"network":"tcp","ip_cidr":"127.0.0.1/32","port":p.TargetPort,
+				"action":"route","outbound":"direct","override_address":"127.0.0.1","override_port":p.TargetPort},
+			{"inbound":in.Tag,"action":"reject"},
+		}}
+	}
 	data,err := json.Marshal(cfg)
 	if err != nil { return err }
 	ctx,cancel := context.WithCancel(context.Background())
@@ -108,6 +124,7 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 	}
 	nc := *n
 	spec := *n.SnellPreview
+	if spec.ShadowTLS!=nil{copy:=*spec.ShadowTLS;spec.ShadowTLS=&copy}
 	nc.SnellPreview = &spec
 	s.box,s.ctx,s.cancel = instance,ctx,cancel
 	s.users = append([]model.UserSpec(nil),users...)

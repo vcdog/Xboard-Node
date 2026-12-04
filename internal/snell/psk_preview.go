@@ -53,6 +53,7 @@ type PSKInbound struct {
 	RequireUsers bool `json:"require_users"`
 	Mode string `json:"mode,omitempty"`
 	Users []PSKInboundUser `json:"users"`
+	ShadowTLS *ShadowTLSWire `json:"shadowtls_preview,omitempty"`
 }
 
 // BuildPSKPreview accepts only an already authorized local/test snapshot.

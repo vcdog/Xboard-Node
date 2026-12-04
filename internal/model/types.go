@@ -58,6 +58,13 @@ type SnellPreviewSpec struct {
 	EnableUDP bool `json:"-"` // explicit local M4 test gate
 	QuotaReservation bool `json:"-"` // local M5.3 isolated preview only
 	Ingress *SnellIngressPreviewSpec `json:"-"` // explicit private TCP fixture
+	ShadowTLS *SnellShadowTLSPreviewSpec `json:"-"` // local R5 fixture only
+}
+
+type SnellShadowTLSPreviewSpec struct {
+	Password string `json:"-"`
+	HandshakePort int
+	TargetPort int
 }
 
 type SnellIngressPreviewSpec struct {

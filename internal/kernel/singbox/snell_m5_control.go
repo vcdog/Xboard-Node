@@ -23,13 +23,17 @@ func(s *SingBox) RunM5Local(ctx context.Context,client *snellcfg.ControlClient,i
 }
 
 func(s *SingBox) runM5Local(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,afterApply func(snellcfg.Snapshot)error,finish func(),udp bool,hints <-chan struct{})error{
- return s.runM5Control(ctx,client,interval,beforeApply,afterApply,finish,udp,hints,nil)
+ return s.runM5Control(ctx,client,interval,beforeApply,afterApply,finish,udp,hints,nil,nil)
 }
 
-func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,afterApply func(snellcfg.Snapshot)error,finish func(),udp bool,hints <-chan struct{},ingress *snellcfg.IngressConfig)error{
+func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient,interval time.Duration,beforeApply func(*snellcfg.Snapshot)error,afterApply func(snellcfg.Snapshot)error,finish func(),udp bool,hints <-chan struct{},ingress *snellcfg.IngressConfig,shadow *snellcfg.ShadowTLSConfig)error{
  if client==nil||s.IsRunning()||(ingress==nil&&client.IngressIP()!="")||(ingress!=nil&&
   (ingress.Validate()!=nil||ingress.ListenIP!=client.IngressIP()||udp||!client.IsIsolationPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview())){
   return errors.New("snell: fresh restricted runtime required")
+ }
+ if shadow!=nil&&(shadow.Validate()!=nil||ingress!=nil||udp||!client.IsIsolationPreview()||!client.IsBillingPreview()||
+  client.IsResetDrainPreview()||client.IsQuotaReservationPreview()){
+  return errors.New("snell: ShadowTLS requires isolated compatible TCP accounting")
  }
  limits:=limiter.New()
  speed:=limiter.NewSpeedTracker(limits)
@@ -75,6 +79,10 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   if ingress!=nil{
    next.ListenIP=ingress.ListenIP
    next.SnellPreview.Ingress=&model.SnellIngressPreviewSpec{ListenIP:ingress.ListenIP,SourceIP:ingress.SourceIP,TargetPort:ingress.TargetPort}
+  }
+  if shadow!=nil{
+   if e:=shadow.ValidateNode(snapshot.Port,snapshot.DerivationKey);e!=nil{return e}
+   next.SnellPreview.ShadowTLS=&model.SnellShadowTLSPreviewSpec{Password:shadow.Password,HandshakePort:shadow.HandshakePort,TargetPort:shadow.TargetPort}
   }
   if spec!=nil&&!reflect.DeepEqual(spec,next){return errors.New("snell: preview config changed; restart required")}
   if beforeApply!=nil{if e:=beforeApply(&snapshot);e!=nil{return e}}
