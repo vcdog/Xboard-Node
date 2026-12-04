@@ -42,5 +42,13 @@ func(s *SingBox) snellNativeRuntime(bindings map[int]snellcfg.AccountingBinding,
  authorized:=map[int]bool{}
  for _,user:=range s.users{authorized[user.ID]=true}
  if len(authorized)>2000{return 0,snellcfg.RuntimeMetrics{},false}
- return u,snellcfg.RuntimeMetrics{ActiveUsers:ip,ActiveConnections:c,TotalUsers:len(authorized),KernelStatus:true},true
+ m:=snellcfg.RuntimeMetrics{ActiveUsers:ip,ActiveConnections:c,TotalUsers:len(authorized),KernelStatus:true}
+ if s.nodeConfig!=nil&&s.nodeConfig.SnellPreview!=nil{
+  p:=s.nodeConfig.SnellPreview
+  if p.TransportGeneration!=nil{
+   mode:="snell";if p.ShadowTLS!=nil{mode="shadowtls-v3"}
+   m.AppliedTransport=&snellcfg.TransportObservation{Mode:mode,Generation:*p.TransportGeneration}
+  }
+ }
+ return u,m,true
 }

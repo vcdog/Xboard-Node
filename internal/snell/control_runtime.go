@@ -33,8 +33,14 @@ type RuntimeMetrics struct {
  ActiveConnections int `json:"active_connections"`
  TotalUsers int `json:"total_users"`
  KernelStatus bool `json:"kernel_status"`
+ AppliedTransport *TransportObservation `json:"applied_transport,omitempty"`
 }
 
+// Scope/node-authenticated diagnostic, never a lease or billing proof.
+type TransportObservation struct {
+ Mode string `json:"mode"`
+ Generation int64 `json:"generation"`
+}
 const DefaultRuntimeInterval=60*time.Second
 
 type RuntimeSample struct{
@@ -50,6 +56,7 @@ func(c *ControlClient) runtimeSample(users int,m RuntimeMetrics)(RuntimeSample,e
   !m.KernelStatus&&(users!=0||m.ActiveConnections!=0||m.TotalUsers!=0){
   return RuntimeSample{},errors.New("snell: invalid native runtime metrics")
  }
+ if p:=m.AppliedTransport;p!=nil&&(!m.KernelStatus||c.shadowLab==nil||p.Generation<0||(p.Mode!="snell"&&p.Mode!="shadowtls-v3")||p.Mode=="shadowtls-v3"&&p.Generation==0){return RuntimeSample{},errors.New("snell: invalid applied transport")}
  return RuntimeSample{c.nodeID,users,m.ActiveConnections,2,m},nil
 }
 // Explicit opt-in for compatible billing runners. The original watch API

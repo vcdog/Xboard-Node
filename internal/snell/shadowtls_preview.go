@@ -57,12 +57,12 @@ func(c ShadowTLSConfig) ValidateNode(port int,key string)error{
  }
  func(c *ControlClient) validateTransport(s Snapshot)error{
   if c.shadowLab==nil {
-   if s.TransportContract!=0||s.ShadowTLS!=nil{return errors.New("snell: unrequested transport configuration")}
+   if s.TransportContract!=0||s.TransportGeneration!=nil||s.ShadowTLS!=nil{return errors.New("snell: unrequested transport configuration")}
    return nil
   }
-  if s.TransportContract!=1{return errors.New("snell: ShadowTLS lab control contract required")}
+  if s.TransportContract!=1||s.TransportGeneration==nil||*s.TransportGeneration<0{return errors.New("snell: ShadowTLS lab control contract required")}
   if s.ShadowTLS==nil{return nil}
-  if s.ShadowTLS.HandshakePort!=c.shadowLab.HandshakePort||s.ShadowTLS.TargetPort!=c.shadowLab.TargetPort||
+  if *s.TransportGeneration==0||s.ShadowTLS.HandshakePort!=c.shadowLab.HandshakePort||s.ShadowTLS.TargetPort!=c.shadowLab.TargetPort||
    s.ShadowTLS.Config().ValidateNode(s.Port,s.DerivationKey)!=nil{
    return errors.New("snell: ShadowTLS offer does not match local fixture policy")
   }

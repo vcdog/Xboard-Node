@@ -30,7 +30,12 @@ if [[ "${XSE_HTTP_CI:-0}" == "1" && -n "${XSE_HTTP_FIXTURE:-}" ]]; then
   if [[ "${XSE_PRODUCT_HTTP_CI:-0}" == "1" ]]; then
     go build -mod=mod -tags=xboard_snell_preview -trimpath -ldflags "-X main.buildRevision=$(git -C "$root" rev-parse HEAD)" -o "$tmp/xboard-node-snell" ./cmd/xboard-node-snell
     CGO_ENABLED=0 go build -mod=mod -tags=xboard_snell_preview -trimpath -ldflags "-X main.buildRevision=$(git -C "$root" rev-parse HEAD)" -o "$tmp/xbctl-snell" ./cmd/xbctl-snell
-    XSE_M6_TEST_BINARY="$tmp/xboard-node-snell" XSE_M6_CLI_BINARY="$tmp/xbctl-snell" go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=300s -v -run '^TestM6RealLaravel(ManagedNode|MachineSupervisor16Nodes|MachineRecoveryReplay)$' ./cmd/xboard-node-snell
+    selector='^TestM6RealLaravel(ManagedNode|MachineSupervisor16Nodes|MachineRecoveryReplay)$'
+    if [[ "${XSE_R5_MACHINE_CI:-0}" == "1" ]]; then
+      selector='^TestR5RealLaravelMachineTransport$'
+      go test -mod=mod -tags=xboard_snell_preview -race -count=1 -v -run '^TestManagedShadowTLSContract$' ./internal/snell
+    fi
+    XSE_M6_TEST_BINARY="$tmp/xboard-node-snell" XSE_M6_CLI_BINARY="$tmp/xbctl-snell" go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=300s -v -run "$selector" ./cmd/xboard-node-snell
     exit
   fi
   selector='^TestSnellPreviewM53LaravelHTTPUAT$'

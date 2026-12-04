@@ -59,6 +59,7 @@ type Snapshot struct {
  Port int `json:"port"`
  IngressIP string `json:"ingress_ip,omitempty"`
  TransportContract int `json:"transport_contract,omitempty"`
+ TransportGeneration *int64 `json:"transport_generation,omitempty"`
  ShadowTLS *ShadowTLSOffer `json:"shadowtls,omitempty"`
  DerivationKey string `json:"derivation_key"`
  Users []SnapshotUser `json:"users"`

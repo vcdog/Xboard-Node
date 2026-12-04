@@ -59,6 +59,7 @@ type SnellPreviewSpec struct {
 	QuotaReservation bool `json:"-"` // local M5.3 isolated preview only
 	Ingress *SnellIngressPreviewSpec `json:"-"` // explicit private TCP fixture
 	ShadowTLS *SnellShadowTLSPreviewSpec `json:"-"` // local R5 fixture only
+	TransportGeneration *int64 `json:"-"` // only negotiated R5 capability
 }
 
 type SnellShadowTLSPreviewSpec struct {

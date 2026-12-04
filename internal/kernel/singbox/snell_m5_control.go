@@ -81,6 +81,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
    next.ListenIP=ingress.ListenIP
    next.SnellPreview.Ingress=&model.SnellIngressPreviewSpec{ListenIP:ingress.ListenIP,SourceIP:ingress.SourceIP,TargetPort:ingress.TargetPort}
   }
+  if snapshot.TransportGeneration!=nil{g:=*snapshot.TransportGeneration;next.SnellPreview.TransportGeneration=&g}
   effectiveShadow:=shadow
   if snapshot.ShadowTLS!=nil{
    if shadow!=nil||ingress!=nil||udp||!client.IsIsolationPreview()||!client.IsBillingPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview(){
