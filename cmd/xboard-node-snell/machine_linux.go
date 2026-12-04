@@ -191,6 +191,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
     default:draining=false
     }
    }
+   if len(ids)==0&&len(children)==0{checkMaintenance(ctx,c,client,out)}
    for _,id:=range ids{
     if ctx.Err()!=nil{return nil}
     if children[id]!=nil{continue}

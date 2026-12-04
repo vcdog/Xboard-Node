@@ -55,6 +55,7 @@ func TestM6MachineSupervisorWire(t *testing.T){
  for _,l:=range listeners{l.Close()}
  var mu sync.Mutex
  inventory:=[]int64{11,12}
+ maintenance:=false;acknowledged:=false
  totals:=map[int64][2]int64{};seen:=map[string]string{}
  panel:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Header.Get("Authorization")!="Bearer "+strings.Repeat("a",64){w.WriteHeader(401);return}
@@ -62,6 +63,18 @@ func TestM6MachineSupervisorWire(t *testing.T){
   switch r.URL.Path{
   case "/api/v2/server/snell/native/inventory":
    _=json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"kind":"machine","native_machine_id":8,"nodes":inventory})
+  case "/api/v2/server/snell/native/maintenance/check":
+   if !maintenance{_ = json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"challenge":nil,"node_ids":[]int64{}});return}
+   _ = json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"challenge":strings.Repeat("d",32),"node_ids":[]int64{11,12}})
+  case "/api/v2/server/snell/native/maintenance/ack":
+   var q struct{Challenge string `json:"challenge"`;Nodes []snell.MaintenanceNodeProof `json:"nodes"`}
+   if json.NewDecoder(r.Body).Decode(&q)!=nil||q.Challenge!=strings.Repeat("d",32)||len(q.Nodes)!=2||
+    q.Nodes[0].NodeID!=11||q.Nodes[1].NodeID!=12||totals[11]!=[2]int64{4,4}||totals[12]!=[2]int64{8,8}{
+    w.WriteHeader(409);return
+   }
+   for _,n:=range q.Nodes{if n.PendingReports!=0||n.BlockedGrants!=0||n.CaptureSequence==0||len(n.Digest)!=64{w.WriteHeader(409);return}}
+   acknowledged=true
+   _=json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"challenge":q.Challenge,"accepted":true})
   case "/api/v2/server/snell/native/snapshot":
    var q struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing"`}
    if json.NewDecoder(r.Body).Decode(&q)!=nil||!q.Billing{w.WriteHeader(400);return}
@@ -86,7 +99,7 @@ func TestM6MachineSupervisorWire(t *testing.T){
  c.PanelURL=panel.URL;c.CAFile=filepath.Join(filepath.Dir(path),"ca.pem")
  privateFile(t,c.CAFile,pem.EncodeToMemory(&pem.Block{Type:"CERTIFICATE",Bytes:panel.Certificate().Raw}))
  writeSettings(t,path,c)
- ctx,cancel:=context.WithTimeout(context.Background(),50*time.Second);defer cancel()
+ ctx,cancel:=context.WithTimeout(context.Background(),80*time.Second);defer cancel()
  cmd:=exec.CommandContext(ctx,binary,"machine-run","--config",path)
  var output bytes.Buffer;cmd.Stdout=&output;cmd.Stderr=&output
  if e:=cmd.Start();e!=nil{t.Fatal(e)}
@@ -117,6 +130,12 @@ func TestM6MachineSupervisorWire(t *testing.T){
   select{case <-ctx.Done():t.Fatal("removed listener retained");case <-time.After(100*time.Millisecond):}
  }
  wire(12)
+ mu.Lock();inventory=[]int64{};maintenance=true;mu.Unlock()
+ for{
+  mu.Lock();ok:=acknowledged;mu.Unlock()
+  if ok{break}
+  select{case <-ctx.Done():t.Fatal("clean maintenance proof not acknowledged");case <-time.After(100*time.Millisecond):}
+ }
  if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
  select{case e=<-done:stopped=true;if e!=nil{t.Fatal("machine stop",e,output.String())};case <-ctx.Done():t.Fatal("machine stop timeout")}
  mu.Lock();defer mu.Unlock()
