@@ -57,6 +57,8 @@ func percentBP(n,d uint64)*int{
 type machineSampler struct{
  cpu cpuTicks
  procs map[int]procTicks
+ nativeProcs map[int]procTicks
+ nativeHostTicks uint64
  next time.Time
  interval time.Duration
 }
@@ -103,5 +105,6 @@ func(m *machineSampler) report(ctx context.Context,c settings,client *snell.Cont
  }
  v,e:=m.sample(c.StateDir,pids,len(pids)-1);if e!=nil{return}
  req,cancel:=context.WithTimeout(ctx,2*time.Second);defer cancel()
- if interval,e:=client.ReportMachineRuntime(req,c.NativeMachineID,v);e==nil{m.interval=interval;m.next=now.Add(interval)}
+ native:=m.nativeComponent(pids)
+ if interval,e:=client.ReportMachineComponents(req,c.NativeMachineID,v,native);e==nil{m.interval=interval;m.next=now.Add(interval)}
 }

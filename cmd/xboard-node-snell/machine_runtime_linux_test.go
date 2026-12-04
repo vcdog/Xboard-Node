@@ -25,3 +25,19 @@ func TestMachineRuntimeActualProc(t *testing.T){
  m,e:=sampler.sample(t.TempDir(),[]int{os.Getpid()},0)
  if e!=nil||m.MemoryTotal<=0||m.DiskTotal<=0||m.CPU!=nil||m.ComponentCPU!=nil||m.ComponentRSS==nil{t.Fatal(m,e)}
 }
+
+func TestNativeComponentCensusBoundaries(t *testing.T){
+ p,e:=parseGroupPIDs("42\n7\n");if e!=nil||len(p)!=2||p[0]!=7||p[1]!=42{t.Fatal(p,e)}
+ for _,raw:=range []string{"0","2 2","-1","abc",strings.Repeat("1 ",65)}{if _,e=parseGroupPIDs(raw);e==nil{t.Fatal("invalid census accepted",raw)}}
+ if !exactNativeMembership("0::/system.slice/xboard-node.service\n")||exactNativeMembership("0::/system.slice/xboard-node-snell.service\n")||
+  exactNativeMembership("0::/system.slice/xboard-node.service/sub\n"){t.Fatal("cross-unit membership")}
+ prior:=map[int]procTicks{7:{start:1,ticks:100,rss:1000},42:{start:2,ticks:100,rss:500}}
+ next:=map[int]procTicks{7:{start:1,ticks:120,rss:2000},42:{start:2,ticks:130,rss:1000}}
+ got,ok:=aggregateNative(prior,next,1000)
+ if !ok||got.CPU==nil||*got.CPU!=500||got.RSS!=3000||got.Processes!=2{t.Fatal(got,ok)}
+ next[42]=procTicks{start:3,ticks:5,rss:1000}
+ got,ok=aggregateNative(prior,next,1000)
+ if !ok||got.CPU!=nil||got.RSS!=3000{t.Fatal("PID reuse must reset CPU",got)}
+ got,ok=aggregateNative(nil,map[int]procTicks{},1000)
+ if !ok||got.CPU!=nil||got.RSS!=0||got.Processes!=0{t.Fatal("empty known census",got)}
+}

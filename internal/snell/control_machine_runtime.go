@@ -27,14 +27,30 @@ func validMachineRuntime(m MachineRuntime)bool{
   (m.ComponentRSS==nil||*m.ComponentRSS>=0)&&m.Children>=0&&m.Children<=MaxMachineNodes
 }
 
+// Optional native systemd service observation. It is never used as
+// evidence that the native daemon is authenticated or accepting users.
+type NativeComponentRuntime struct {
+ CPU *int `json:"cpu_basis_points"`
+ RSS int64 `json:"rss_bytes"`
+ Processes int `json:"processes"`
+}
+func validNativeComponent(v *NativeComponentRuntime)bool{
+ return v==nil||(v.CPU==nil||*v.CPU>=0&&*v.CPU<=10000)&&v.RSS>=0&&v.Processes>=0&&v.Processes<=64&&
+  (v.Processes!=0||v.RSS==0&&v.CPU==nil)
+}
+
 // Only the Machine supervisor can use this client. A missing old-panel
 // endpoint or failed observation never changes inventory/settlement.
 func(c *ControlClient) ReportMachineRuntime(ctx context.Context,machine int64,m MachineRuntime)(time.Duration,error){
- if c.nodeID!=0||machine<=0||!validMachineRuntime(m){return 0,errors.New("snell: invalid Machine runtime sample")}
+ return c.ReportMachineComponents(ctx,machine,m,nil)
+}
+func(c *ControlClient) ReportMachineComponents(ctx context.Context,machine int64,m MachineRuntime,native *NativeComponentRuntime)(time.Duration,error){
+ if c.nodeID!=0||machine<=0||!validMachineRuntime(m)||!validNativeComponent(native){return 0,errors.New("snell: invalid Machine runtime sample")}
  req:=struct{
   MachineID int64 `json:"machine_id"`
   Runtime MachineRuntime `json:"runtime"`
- }{machine,m}
+  Native *NativeComponentRuntime `json:"native_component,omitempty"`
+ }{machine,m,native}
  var r struct{
   ScopeID int64 `json:"scope_id"`
   MachineID int64 `json:"machine_id"`
