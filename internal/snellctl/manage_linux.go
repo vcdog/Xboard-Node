@@ -128,6 +128,39 @@ func bindingID(v ConfigView)string{
  if v.Mode=="machine"{return fmt.Sprintf("machine-%d",v.MachineID)}
  return fmt.Sprintf("node-%d",v.NodeID)
 }
+// Rotate only the installed credential file, preserving config, child
+// state, Scope ID and all accounting evidence. No token ever appears in argv.
+func rotateToken(args []string)error{
+ f:=flags("bind rotate-token");scope:=f.Int64("scope-id",0,"");machine:=f.Int64("machine-id",0,"")
+ source:=f.String("token-file","","");yes:=f.Bool("yes",false,"")
+ if badArgs(f,args)||!*yes||*scope<=0||*machine<=0||!snellconfig.AbsoluteClean(*source)||*source==confDir+"/token"{
+  return fmt.Errorf("%w: explicit Machine, Scope, private token file and --yes required",errUsage)
+ }
+ unlock,e:=installedLock();if e!=nil{return e};defer unlock()
+ if e=inactive();e!=nil{return e}
+ if exists(confDir+"/.upgrade-in-progress"){return errors.New("interrupted installation requires review")}
+ mode,e:=serviceMode();if e!=nil||mode!="machine"{return errors.New("installed Machine mode required")}
+ uid,gid,e:=owner();if e!=nil{return e}
+ local,e:=inspectAsUser(configFile,"machine",false,false,true);if e!=nil{return e}
+ if local.Config.ScopeID!=*scope||local.Config.MachineID!=*machine{return errors.New("binding identity mismatch")}
+ if e=local.cleanForMigration();e!=nil{return errors.New("stop Machine cleanly and reconcile all durable accounting before rotating token")}
+ var st unix.Stat_t
+ dest:=confDir+"/token"
+ if unix.Lstat(dest,&st)!=nil||st.Mode&unix.S_IFMT!=unix.S_IFREG||st.Uid!=uint32(uid)||st.Gid!=uint32(gid)||st.Mode&0777!=0600{return errors.New("installed token file is invalid")}
+ // Verify actual config references the canonical token and state paths.
+ cfg,e:=os.ReadFile(configFile);if e!=nil||len(cfg)>262144{return errors.New("installed configuration unavailable")}
+ var c snellconfig.Settings
+ if json.Unmarshal(cfg,&c)!=nil||c.TokenFile!=dest||c.StateDir!=stateDir||c.ScopeID!=*scope||c.NativeMachineID!=*machine{
+  return errors.New("installed configuration identity mismatch")
+ }
+ raw,e:=readRootFile(*source,128);if e!=nil{return errors.New("root-owned 0600 token source required")}
+ key:=strings.TrimSpace(string(raw));if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(key){return errors.New("invalid extension scope token")}
+ staged,e:=stagedFile("token",[]byte(key+"\n"),uid,gid);if e!=nil{return e};defer os.Remove(staged)
+ if e=inactive();e!=nil{return e}
+ if e=os.Rename(staged,dest);e!=nil{return errors.New("token replacement failed")}
+ if e=syncDirectory(confDir);e!=nil{return errors.New("token replacement durability uncertain; verify before start")}
+ return nil
+}
 func bindingAction(op string,args []string)error{
  f:=flags("bind");yes:=f.Bool("yes",false,"");panel:=f.String("panel","","");node:=f.Int64("node-id",0,"");machine:=f.Int64("machine-id",0,"")
  id:=""

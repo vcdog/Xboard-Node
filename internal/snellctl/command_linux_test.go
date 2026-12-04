@@ -98,3 +98,14 @@ func TestUnknownWatermarkAllowsPreservationMigrationButBlocksRuntime(t *testing.
 		t.Fatal("migration accepted pending reports")
 	}
 }
+
+func TestRotateTokenRequiresPrivateSourceAndExplicitIdentity(t *testing.T){
+ for _,args:=range [][]string{
+  {"bind","rotate-token","--scope-id","7","--machine-id","8","--token-file","/tmp/token"},
+  {"bind","rotate-token","--scope-id","7","--token-file","/tmp/token","--yes"},
+  {"bind","rotate-token","--scope-id","7","--machine-id","8","--token","secret-not-for-argv","--yes"},
+ }{
+  var out,errOut bytes.Buffer
+  if Run(args,&out,&errOut,"test")==0||strings.Contains(out.String()+errOut.String(),"secret-not-for-argv"){t.Fatal("unsafe rotation arguments accepted or leaked")}
+ }
+}

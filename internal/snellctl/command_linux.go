@@ -51,6 +51,7 @@ const help=`xbctl-snell commands (M6 preview, one installed scope):
   xbctl-snell health [--output text|json]
   xbctl-snell bind add-node --panel-url URL --scope-id ID --node-id ID --token-file PATH
   xbctl-snell bind add-machine --panel-url URL --scope-id ID --machine-id ID --token-file PATH
+  xbctl-snell bind rotate-token --scope-id ID --machine-id ID --token-file PATH --yes
   xbctl-snell bind remove <node-ID|machine-ID> --yes
   xbctl-snell bind remove-node --panel URL --node-id ID --yes
   xbctl-snell bind remove-machine --panel URL --machine-id ID --yes
@@ -351,6 +352,8 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
   switch args[1]{
   case "add-node","add-machine":
    mode:=strings.TrimPrefix(args[1],"add-");if e:=initConfig(args[2:],mode);e!=nil{return fail(e)};fmt.Fprintln(out,"Local binding initialized; no panel mutation.");return 0
+  case "rotate-token":
+   if e:=rotateToken(args[2:]);e!=nil{return fail(e)};fmt.Fprintln(out,"Machine token replaced; accounting state retained. Start the service explicitly and confirm new authentication in the panel.");return 0
   case "remove","remove-node","remove-machine","restore":
    if e:=bindingAction(args[1],args[2:]);e!=nil{return fail(e)};fmt.Fprintln(out,"Local binding updated; configuration and accounting evidence retained.");return 0
   default:return invalid()
