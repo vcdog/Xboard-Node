@@ -2,7 +2,7 @@
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 core=$(realpath "${1:?path to pinned sing-box checkout required}")
-expected=e385bded539bed2c9a31edee785606630a52954c
+expected=2b8cefa09eaf59189e019a17eb7fa355261b3425
 test "$(git -C "$core" rev-parse HEAD)" = "$expected"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
