@@ -79,3 +79,51 @@ func TestM53WatchRejectsForeignOrInjectedFrame(t *testing.T){
   select{case <-wake:t.Fatal("invalid message caused refresh");default:}
  }
 }
+
+func TestRuntimeWatchStatusOptInAndLegacyFallback(t *testing.T){
+ up:=websocket.Upgrader{}
+ received:=make(chan RuntimeSample,1)
+ ready:=make(chan struct{},1)
+ c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.URL.Path!="/api/v2/server/snell/native/watch"||r.Header.Get("Authorization")!="Bearer "+strings.Repeat("a",64){w.WriteHeader(403);return}
+  if r.URL.RawQuery!="node_id=11&runtime=2"{w.WriteHeader(400);return}
+  conn,e:=up.Upgrade(w,r,nil);if e!=nil{return};defer conn.Close()
+  if e=conn.WriteJSON(map[string]any{"event":"ready","scope_id":1,"node_id":11});e!=nil{return}
+  ready<-struct{}{}
+  var q struct{Event string `json:"event"`;Data RuntimeSample `json:"data"`}
+  if conn.ReadJSON(&q)==nil&&q.Event=="node.status"{received<-q.Data}
+ }))
+ c=c.IsolatedBillingPreview().WatchPreview().WithRuntimeWatch()
+ ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second);defer cancel()
+ wake:=make(chan struct{},1);done:=make(chan bool,1)
+ go func(){done<-c.watchOnceMode(ctx,wake,true)}()
+ select{case <-ready:case <-ctx.Done():t.Fatal("runtime watch did not connect")}
+ select{case <-wake:case <-ctx.Done():t.Fatal("ready missing")}
+ ticker:=time.NewTicker(10*time.Millisecond);defer ticker.Stop()
+ for{
+  select{
+  case v:=<-received:
+   if v.NodeID!=11||v.OnlineUsers!=2||v.Connections!=3||v.MetricsVersion!=2||v.Metrics.TotalUsers!=10{t.Fatal(v)}
+   cancel();if !<-done{t.Fatal("valid ready not retained")};return
+  case <-ticker.C:c.QueueRuntimeMetrics(2,RuntimeMetrics{ActiveUsers:1,ActiveConnections:3,TotalUsers:10,KernelStatus:true})
+  case <-ctx.Done():t.Fatal("no live status frame")
+  }
+ }
+}
+func TestRuntimeWatchFallsBackToLegacyReadOnly(t *testing.T){
+ up:=websocket.Upgrader{};seen:=make(chan string,2)
+ c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  seen<-r.URL.RawQuery
+  if r.URL.RawQuery!="node_id=11"{w.WriteHeader(404);return}
+  conn,e:=up.Upgrade(w,r,nil);if e!=nil{return};defer conn.Close()
+  _=conn.WriteJSON(map[string]any{"event":"ready","scope_id":1,"node_id":11})
+  _,_,_=conn.ReadMessage()
+ }))
+ c=c.IsolatedBillingPreview().WatchPreview().WithRuntimeWatch()
+ ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second);defer cancel()
+ wake:=make(chan struct{},1);done:=make(chan struct{})
+ go func(){defer close(done);c.runWatch(ctx,wake)}()
+ select{case <-wake:case <-ctx.Done():t.Fatal("no legacy fallback")}
+ if <-seen!="node_id=11&runtime=2"||<-seen!="node_id=11"{t.Fatal("incorrect fallback order")}
+ cancel();<-done
+}

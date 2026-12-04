@@ -37,22 +37,40 @@ type RuntimeMetrics struct {
 
 const DefaultRuntimeInterval=60*time.Second
 
+type RuntimeSample struct{
+ NodeID int64 `json:"node_id"`
+ OnlineUsers int `json:"online_users"`
+ Connections int `json:"connections"`
+ MetricsVersion int `json:"metrics_version"`
+ Metrics RuntimeMetrics `json:"metrics"`
+}
+func(c *ControlClient) runtimeSample(users int,m RuntimeMetrics)(RuntimeSample,error){
+ if c.nodeID<=0||users<0||users>2000||m.ActiveUsers<0||m.ActiveUsers>users||
+  m.ActiveConnections<users||m.ActiveConnections>1000000||m.TotalUsers<0||m.TotalUsers>2000||
+  !m.KernelStatus&&(users!=0||m.ActiveConnections!=0||m.TotalUsers!=0){
+  return RuntimeSample{},errors.New("snell: invalid native runtime metrics")
+ }
+ return RuntimeSample{c.nodeID,users,m.ActiveConnections,2,m},nil
+}
+// Explicit opt-in for compatible billing runners. The original watch API
+// remains read-only for old clients and strict accounting profiles.
+func(c *ControlClient) WithRuntimeWatch()*ControlClient{
+ if !c.watch||!c.billing||!c.isolate||c.resetDrain||c.quotaReservation{return c}
+ if c.runtimeWatch!=nil{return c}
+ next:=*c;next.runtimeWatch=make(chan RuntimeSample);return &next
+}
+func(c *ControlClient) QueueRuntimeMetrics(users int,m RuntimeMetrics){
+ if c.runtimeWatch==nil{return}
+ v,e:=c.runtimeSample(users,m);if e!=nil{return}
+ // No backlog/replay after reconnect; absence of a live writer drops sample.
+ select{case c.runtimeWatch<-v:default:}
+}
+
 // Negotiate cadence in the v2 acknowledgement; legacy panels ignore the
 // extra request fields and return the original two-field acknowledgement.
 // A separate endpoint/credential is unnecessary. No effect on leases.
 func(c *ControlClient) ReportRuntimeMetrics(ctx context.Context,users int,m RuntimeMetrics)(time.Duration,error){
- if c.nodeID<=0||users<0||users>2000||m.ActiveUsers<0||m.ActiveUsers>users||
-  m.ActiveConnections<users||m.ActiveConnections>1000000||m.TotalUsers<0||m.TotalUsers>2000||
-  !m.KernelStatus&&(users!=0||m.ActiveConnections!=0||m.TotalUsers!=0){
-  return 0,errors.New("snell: invalid native runtime metrics")
- }
- req:=struct{
-  NodeID int64 `json:"node_id"`
-  OnlineUsers int `json:"online_users"`
-  Connections int `json:"connections"`
-  MetricsVersion int `json:"metrics_version"`
-  Metrics RuntimeMetrics `json:"metrics"`
- }{c.nodeID,users,m.ActiveConnections,2,m}
+ req,e:=c.runtimeSample(users,m);if e!=nil{return 0,e}
  var reply struct{
   NodeID int64 `json:"node_id"`
   ObservedAt int64 `json:"observed_at"`

@@ -31,6 +31,7 @@ type ControlClient struct {
  quotaReservation bool
  quotaInstance string // bound to fsynced accounting generation
  watch bool // explicit advisory WSS invalidation preview
+ runtimeWatch chan RuntimeSample // ephemeral, unbuffered, never persisted
  devices bool // native-compatible device observations
  ingressIP string // explicit restricted private single-node preview
  runtimeObserver func(RuntimeObservation) // optional, diagnostic only

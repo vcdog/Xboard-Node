@@ -31,6 +31,7 @@ func(s *SingBox) RunM6AccountingIngress(ctx context.Context,client *snellcfg.Con
 func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlClient,dir string,refresh,sample time.Duration,udp bool,ingress *snellcfg.IngressConfig)(retErr error){
  if client==nil||s.IsRunning()||sample<100*time.Millisecond||sample>5*time.Second{return errors.New("snell: invalid local accounting runner")}
  if client.IsDeviceSyncPreview()&&(!client.IsIsolationPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview()){return errors.New("snell: devices require native-compatible isolated accounting")}
+ client=client.WithRuntimeWatch()
  reporter,err:=snellcfg.OpenAccountingReporter(client,dir);if err!=nil{return err}
  defer reporter.Close()
  if err=reporter.Begin(ctx);err!=nil{return err}
@@ -115,8 +116,10 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
    defer close(telemetryDone)
    interval:=snellcfg.DefaultRuntimeInterval
    timer:=time.NewTimer(time.Second);defer timer.Stop()
+   wsTick:=time.NewTicker(10*time.Second);defer wsTick.Stop()
    for {
-    select {case <-runCtx.Done():return;case <-timer.C:}
+    httpDue:=false
+    select {case <-runCtx.Done():return;case <-timer.C:httpDue=true;case <-wsTick.C:}
     grantMu.Lock()
     bound:=make(map[int]snellcfg.AccountingBinding,len(bindings))
     for slot,b:=range bindings{bound[slot]=b}
@@ -125,8 +128,9 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
     if !ok{
      // Bootstrap/reload without a trustworthy sample: retry without
      // publishing fictitious zeros or generating panel requests.
-     timer.Reset(5*time.Second);continue
+     if httpDue{timer.Reset(5*time.Second)};continue
     }
+    if !httpDue{client.QueueRuntimeMetrics(users,metrics);continue}
     requestCtx,stop:=context.WithTimeout(runCtx,3*time.Second)
     next,e:=client.ReportRuntimeMetrics(requestCtx,users,metrics)
     stop()
