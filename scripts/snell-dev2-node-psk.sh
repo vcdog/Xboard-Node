@@ -33,7 +33,7 @@ if [[ "${XSE_HTTP_CI:-0}" == "1" && -n "${XSE_HTTP_FIXTURE:-}" ]]; then
     selector='^TestM6RealLaravel(ManagedNode|MachineSupervisor16Nodes|MachineRecoveryReplay)$'
     if [[ "${XSE_R5_MACHINE_CI:-0}" == "1" ]]; then
       selector='^TestR5RealLaravelMachineTransport$'
-      go test -mod=mod -tags=xboard_snell_preview -race -count=1 -v -run '^TestManagedShadowTLSContract$' ./internal/snell
+      go test -mod=mod -tags=xboard_snell_preview -race -count=1 -v -run '^(TestManagedShadowTLSContract|TestShadowTLSMetricsValidation)$' ./internal/snell
     fi
     XSE_M6_TEST_BINARY="$tmp/xboard-node-snell" XSE_M6_CLI_BINARY="$tmp/xbctl-snell" go test -mod=mod -tags=xboard_snell_preview -race -count=1 -timeout=300s -v -run "$selector" ./cmd/xboard-node-snell
     exit

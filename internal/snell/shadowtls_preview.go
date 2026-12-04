@@ -56,6 +56,7 @@ func(c ShadowTLSConfig) ValidateNode(port int,key string)error{
   next:=*c;next.shadowLab=&v;return &next,nil
  }
  func(c *ControlClient) validateTransport(s Snapshot)error{
+  if s.ShadowTLSSubscriptionReady&&s.ShadowTLS==nil{return errors.New("snell: subscription readiness requires wrapped transport")}
   if c.shadowLab==nil {
    if s.TransportContract!=0||s.TransportGeneration!=nil||s.ShadowTLS!=nil{return errors.New("snell: unrequested transport configuration")}
    return nil

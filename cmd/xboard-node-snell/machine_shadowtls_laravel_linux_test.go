@@ -20,6 +20,7 @@ import (
  "os/exec"
  "path/filepath"
  "syscall"
+ "strings"
  "testing"
  "time"
 
@@ -37,7 +38,7 @@ func TestR5RealLaravelMachineTransport(t *testing.T){
   os.Getenv("DB_HOST")!="127.0.0.1"||os.Getenv("DB_DATABASE")!="xse_http_ci"||os.Getenv("APP_ENV")!="testing"||
   !filepath.IsAbs(path)||filepath.Dir(path)!=os.Getenv("RUNNER_TEMP")||!filepath.IsAbs(binary){t.Fatal("not isolated R5 fixture")}
  raw,e:=readPrivate(path,4096);if e!=nil{t.Fatal("fixture unavailable")}
- var f struct{AdminToken string `json:"admin_token"`;OrdinaryToken string `json:"ordinary_token"`}
+ var f struct{AdminToken string `json:"admin_token"`;OrdinaryToken string `json:"ordinary_token"`;SubscriptionToken string `json:"subscription_token"`;OrdinarySubscriptionToken string `json:"ordinary_subscription_token"`}
  if json.Unmarshal(raw,&f)!=nil||f.AdminToken==""||f.OrdinaryToken==""{t.Fatal("fixture identity")}
  origin,_:=url.Parse("http://127.0.0.1:18088")
  proxy:=httputil.NewSingleHostReverseProxy(origin)
@@ -107,6 +108,26 @@ func TestR5RealLaravelMachineTransport(t *testing.T){
   return s
  }
  oldA,oldB:=get(a),get(b);if oldA.ShadowTLS!=nil||oldB.ShadowTLS==nil{t.Fatal("wrong transport selection")}
+ // Only the explicitly isolated subscription CI enables this contract.
+ // Requests use native user tokens, not administrator or scope credentials.
+ subEnabled:=os.Getenv("XSE_R5_SUBSCRIPTION_CI")=="1"
+ sub:=func(token,flag string,optIn bool)string{
+  t.Helper();if token==""{t.Fatal("missing subscription fixture")}
+  args:=url.Values{"flag":{flag},"snell":{"1"},"snell_preview":{"1"}}
+  if optIn{args.Set("snell_shadowtls_preview","1")}
+  req,e:=http.NewRequestWithContext(ctx,"GET",server.URL+"/s/"+url.PathEscape(token)+"?"+args.Encode(),nil);if e!=nil{t.Fatal("subscription request")}
+  r,e:=httpClient.Do(req);if e!=nil{t.Fatal("subscription transport failed")};defer r.Body.Close()
+  if r.StatusCode!=200||!strings.Contains(r.Header.Get("Cache-Control"),"no-store"){t.Fatal("subscription status/cache policy",r.StatusCode)}
+  body,e:=io.ReadAll(io.LimitReader(r.Body,1048577));if e!=nil||len(body)>1048576{t.Fatal("subscription response bounds")};return string(body)
+ }
+ publication:=func(rev,seq int,action string,expected int)map[string]any{
+  return aCall("/transport/publication",map[string]any{"scope_id":sid,"node_id":b,"revision":rev,"expected_sequence":seq,"action":action},expected)
+ }
+ if subEnabled{
+  if !oldB.ShadowTLSSubscriptionReady||oldA.ShadowTLSSubscriptionReady{t.Fatal("wrong readiness contract")}
+  publication(3,0,"publish",409)
+  if strings.Contains(sub(f.SubscriptionToken,"meta",true),oldB.ShadowTLS.Password){t.Fatal("unapplied credential exposed")}
+ }
  cfgPath,c:=localSettings(t);c.PanelURL=server.URL;c.ScopeID=sid;c.NodeID=0;c.NativeMachineID=mid
  c.RefreshSeconds=15;c.SampleMilliseconds=5000;c.ShadowLab=&lab
  c.CAFile=filepath.Join(filepath.Dir(cfgPath),"r5-ca.pem")
@@ -157,6 +178,25 @@ func TestR5RealLaravelMachineTransport(t *testing.T){
   }};return false
  },20)
  t.Log("PASS real Machine plain and wrapped children, local port policy, encrypted configuration and generation-scoped runtime status")
+ if subEnabled{
+  psk,e:=snell.IndependentPSK(b,14,oldB.Users[0].UUID,oldB.DerivationKey);if e!=nil{t.Fatal(e)}
+  wait("actual applied subscription readiness not available",func()bool{
+   rows:=aCall("/index?limit=100",nil,200)["nodes"].([]any)
+   for _,v:=range rows{r:=v.(map[string]any);if r["node_id"]==float64(b){p,ok:=r["shadowtls_publication"].(map[string]any);return ok&&p["ready"]==true}};return false
+  },20)
+  publication(3,0,"publish",200)
+  body:=sub(f.SubscriptionToken,"meta",true)
+  if !strings.Contains(body,psk)||!strings.Contains(body,oldB.ShadowTLS.Password)||
+   strings.Contains(body,oldB.DerivationKey)||strings.Contains(body,oldB.Users[0].UUID)||strings.Contains(body,token){t.Fatal("wrong subscription credential boundary")}
+  for _,response:=range []string{sub(f.OrdinarySubscriptionToken,"meta",true),sub(f.SubscriptionToken,"meta",false),sub(f.SubscriptionToken,"surge",true)}{
+   if strings.Contains(response,psk)||strings.Contains(response,oldB.ShadowTLS.Password){t.Fatal("credential exposed to excluded subscription")}
+  }
+  publication(3,0,"unpublish",409)
+  publication(3,1,"unpublish",200)
+  if strings.Contains(sub(f.SubscriptionToken,"meta",true),psk){t.Fatal("unpublish ineffective")}
+  publication(3,2,"publish",200)
+  t.Log("PASS real native subscription authenticated user, exact grant readiness, default-off/unsupported client exclusion, no-store and explicit publication CAS")
+ }
  // Scope-wide real drain, no manufactured ACK. Switch A after it has
  // charged payload. Require fresh grant and preserved prior raw counts.
  switchMode:=func(id int64,rev int,enabled bool)map[string]any{
@@ -174,6 +214,7 @@ func TestR5RealLaravelMachineTransport(t *testing.T){
   return r
  }
  switched:=switchMode(a,2,true);if switched["policy_generation"]!=float64(1)||switched["revision"]!=float64(3)||!billing(4,4){t.Fatal("transport transition altered ledger")}
+ if subEnabled&&strings.Contains(sub(f.SubscriptionToken,"meta",true),oldB.ShadowTLS.Password){t.Fatal("maintenance scope generation did not invalidate prior publication")}
  nowA,nowB:=get(a),get(b)
  if nowA.ShadowTLS==nil||nowA.Users[0].GrantID==oldA.Users[0].GrantID||nowB.Users[0].GrantID!=oldB.Users[0].GrantID{t.Fatal("wrong grant fence")}
  if echo(nowA,ap,false)==nil{t.Fatal("raw access after switch")}

@@ -61,6 +61,7 @@ type Snapshot struct {
  TransportContract int `json:"transport_contract,omitempty"`
  TransportGeneration *int64 `json:"transport_generation,omitempty"`
  ShadowTLS *ShadowTLSOffer `json:"shadowtls,omitempty"`
+ ShadowTLSSubscriptionReady bool `json:"shadowtls_subscription_ready,omitempty"`
  DerivationKey string `json:"derivation_key"`
  Users []SnapshotUser `json:"users"`
  DrainTargets *[]DrainTarget `json:"drain_targets,omitempty"`

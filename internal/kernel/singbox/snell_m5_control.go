@@ -42,6 +42,8 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
  var spec *model.NodeSpec
  var previous []model.UserSpec
  var lastNonce string
+ var shadowNonce string
+ var shadowGeneration int64
  revoke:=func()error{
   client.ObserveRuntime(snellcfg.RuntimeObservation{})
   if !s.IsRunning(){return nil}
@@ -49,6 +51,10 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   if e!=nil{s.Stop();return e}
   limits.UpdateUsers(nil);speed.UpdateBuckets()
   previous=nil
+  if shadowNonce!=""{
+   readyCtx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+   _=client.ShadowTLSReady(readyCtx,shadowNonce,shadowGeneration,[]int64{});cancel();shadowNonce=""
+  }
   if ingress!=nil&&lastNonce!=""{
    // Revoke data-plane access first. A lost final readiness update
    // merely expires on the panel; it must not block local revocation.
@@ -66,6 +72,16 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
    if e:=client.IngressReady(ctx,snapshot.Nonce,ids);e!=nil{return e}
   }
   if afterApply!=nil{if e:=afterApply(snapshot);e!=nil{return e}}
+  if snapshot.ShadowTLSSubscriptionReady&&snapshot.ShadowTLS!=nil&&snapshot.TransportGeneration!=nil{
+   ids:=make([]int64,0,len(snapshot.Users));if s.IsRunning(){for _,u:=range snapshot.Users{ids=append(ids,u.ID)}}
+   // Optional publication readiness must not affect already-applied billing.
+   // Missing or failed ACK means the panel never returns the profile.
+   readyCtx,cancel:=context.WithTimeout(ctx,2*time.Second)
+   if client.ShadowTLSReady(readyCtx,snapshot.Nonce,*snapshot.TransportGeneration,ids)==nil{
+    shadowNonce=snapshot.Nonce;shadowGeneration=*snapshot.TransportGeneration
+   }
+   cancel()
+  }
   ip:="127.0.0.1";if ingress!=nil{ip=ingress.ListenIP}
   transport:="";if shadow!=nil||snapshot.ShadowTLS!=nil{transport="shadowtls-v3"}
   client.ObserveRuntime(snellcfg.RuntimeObservation{ScopeID:snapshot.ScopeID,NodeID:snapshot.NodeID,Transport:transport,
@@ -137,6 +153,9 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
  }
  if finish==nil{defer s.Stop()}else{defer finish()}
  defer client.ObserveRuntime(snellcfg.RuntimeObservation{})
+ // Graceful shutdown invalidates the last accepted publication readiness;
+ // lease and server-side scope fences remain authoritative on lost ACK.
+ defer func(){if shadowNonce!=""{readyCtx,cancel:=context.WithTimeout(context.Background(),2*time.Second);_ = client.ShadowTLSReady(readyCtx,shadowNonce,shadowGeneration,[]int64{});cancel()}}()
  return client.RunLeaseWithHints(ctx,interval,apply,revoke,hints)
 }
 
