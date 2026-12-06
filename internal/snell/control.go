@@ -60,6 +60,7 @@ type Snapshot struct {
  Port int `json:"port"`
  IngressIP string `json:"ingress_ip,omitempty"`
  NetworkContract int `json:"network_contract,omitempty"`
+ NetworkSubscriptionReady bool `json:"network_subscription_ready,omitempty"`
  TransportContract int `json:"transport_contract,omitempty"`
  TransportGeneration *int64 `json:"transport_generation,omitempty"`
  ShadowTLS *ShadowTLSOffer `json:"shadowtls,omitempty"`

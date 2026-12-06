@@ -1,6 +1,14 @@
 package snell
 
-import "testing"
+import (
+ "context"
+ "crypto/x509"
+ "encoding/json"
+ "net/http"
+ "net/http/httptest"
+ "strings"
+ "testing"
+)
 
 func TestManagedNetworkContract(t *testing.T){
  for _,ip:=range []string{"0.0.0.0","10.20.30.40","203.0.113.5"}{if !ValidNetworkListenIP(ip){t.Fatal("valid local address rejected",ip)}}
@@ -11,4 +19,24 @@ func TestManagedNetworkContract(t *testing.T){
  if n.validateNetwork(Snapshot{NetworkContract:1,ShadowTLS:&ShadowTLSOffer{}})==nil{t.Fatal("unexpected wrapper accepted")}
  if n.validateNetwork(Snapshot{NetworkContract:1,IngressIP:"10.1.2.3"})==nil{t.Fatal("unexpected lab ingress accepted")}
  if _,e=c.ResetDrainPreview().WithNetworkListenIP("0.0.0.0");e==nil{t.Fatal("strict profile accepted")}
+}
+
+func TestManagedNetworkReadiness(t *testing.T){
+ calls:=0
+ srv:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.URL.Path!="/api/v2/server/snell/native/network/ready"||r.Header.Get("Authorization")!="Bearer "+strings.Repeat("a",64){w.WriteHeader(403);return}
+  var v struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;UserIDs []int64 `json:"user_ids"`}
+  if json.NewDecoder(r.Body).Decode(&v)!=nil||v.NodeID!=11||v.Nonce!=strings.Repeat("b",32)||v.UserIDs==nil{w.WriteHeader(400);return}
+  calls++;_,_=w.Write([]byte("{\"ok\":true}"))
+ }));defer srv.Close()
+ roots:=x509.NewCertPool();roots.AddCert(srv.Certificate())
+ c,e:=NewControlClientWithRoots(srv.URL,strings.Repeat("a",64),7,11,roots);if e!=nil{t.Fatal(e)}
+ c=c.IsolatedBillingPreview()
+ if e=c.NetworkReady(context.Background(),strings.Repeat("b",32),[]int64{1});e==nil{t.Fatal("legacy readiness accepted")}
+ n,e:=c.WithNetworkListenIP("0.0.0.0");if e!=nil{t.Fatal(e)}
+ if e=n.NetworkReady(context.Background(),strings.Repeat("b",32),[]int64{1,2});e!=nil{t.Fatal(e)}
+ if e=n.NetworkReady(context.Background(),strings.Repeat("b",32),[]int64{});e!=nil{t.Fatal(e)}
+ for _,ids:=range [][]int64{nil,{1,1},{0}}{if n.NetworkReady(context.Background(),strings.Repeat("b",32),ids)==nil{t.Fatal("invalid readiness accepted")}}
+ if calls!=2{t.Fatal("unexpected requests",calls)}
+ if c.validateNetwork(Snapshot{NetworkSubscriptionReady:true})==nil{t.Fatal("legacy accepted unsolicited readiness")}
 }

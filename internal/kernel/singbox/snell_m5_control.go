@@ -43,6 +43,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
  var spec *model.NodeSpec
  var previous []model.UserSpec
  var lastNonce string
+ var networkNonce string
  var shadowNonce string
  var shadowGeneration int64
  revoke:=func()error{
@@ -52,6 +53,10 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   if e!=nil{s.Stop();return e}
   limits.UpdateUsers(nil);speed.UpdateBuckets()
   previous=nil
+  if networkNonce!=""{
+   readyCtx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+   _=client.NetworkReady(readyCtx,networkNonce,[]int64{});cancel();networkNonce=""
+  }
   if shadowNonce!=""{
    readyCtx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
    _=client.ShadowTLSReady(readyCtx,shadowNonce,shadowGeneration,[]int64{});cancel();shadowNonce=""
@@ -73,6 +78,11 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
    if e:=client.IngressReady(ctx,snapshot.Nonce,ids);e!=nil{return e}
   }
   if afterApply!=nil{if e:=afterApply(snapshot);e!=nil{return e}}
+  if snapshot.NetworkSubscriptionReady{
+   ids:=make([]int64,0,len(snapshot.Users));if s.IsRunning(){for _,u:=range snapshot.Users{ids=append(ids,u.ID)}}
+   readyCtx,cancel:=context.WithTimeout(ctx,2*time.Second)
+   if client.NetworkReady(readyCtx,snapshot.Nonce,ids)==nil{networkNonce=snapshot.Nonce};cancel()
+  }
   if snapshot.ShadowTLSSubscriptionReady&&snapshot.ShadowTLS!=nil&&snapshot.TransportGeneration!=nil{
    ids:=make([]int64,0,len(snapshot.Users));if s.IsRunning(){for _,u:=range snapshot.Users{ids=append(ids,u.ID)}}
    // Optional publication readiness must not affect already-applied billing.
@@ -157,6 +167,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
  defer client.ObserveRuntime(snellcfg.RuntimeObservation{})
  // Graceful shutdown invalidates the last accepted publication readiness;
  // lease and server-side scope fences remain authoritative on lost ACK.
+ defer func(){if networkNonce!=""{readyCtx,cancel:=context.WithTimeout(context.Background(),2*time.Second);_ = client.NetworkReady(readyCtx,networkNonce,[]int64{});cancel()}}()
  defer func(){if shadowNonce!=""{readyCtx,cancel:=context.WithTimeout(context.Background(),2*time.Second);_ = client.ShadowTLSReady(readyCtx,shadowNonce,shadowGeneration,[]int64{});cancel()}}()
  return client.RunLeaseWithHints(ctx,interval,apply,revoke,hints)
 }
