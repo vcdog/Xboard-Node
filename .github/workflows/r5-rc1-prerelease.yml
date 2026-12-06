@@ -1,0 +1,29 @@
+name: Publish verified Snell R5 RC1 UAT prerelease
+on:
+  push:
+    branches: ["release/m6.9-uat-r5-rc1"]
+    paths: [".github/workflows/r5-rc1-prerelease.yml", "deploy/snell/release-r5-rc1.py"]
+permissions:
+  contents: write
+concurrency:
+  group: snell-r5-rc1-prerelease
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'vcdog/Xboard-Node' && github.ref == 'refs/heads/release/m6.9-uat-r5-rc1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: vcdog/xboard-snell-extension
+          ref: a178e38aee27ba7d95ee69fb25383dff8aa75222
+          path: accepted-panel
+          persist-credentials: false
+      - name: Verify exact accepted artifact bytes and publish only a UAT prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/snell/release-r5-rc1.py
