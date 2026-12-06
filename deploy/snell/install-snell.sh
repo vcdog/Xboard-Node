@@ -18,11 +18,12 @@ Optional: --ca-file <private CA file>
 For a separately approved normal-network candidate:
   --candidate-tag m6.9-uat-r5-<version> --expected-node <40hex> --expected-core <40hex> --network-listen-ip <IPv4>
 All four candidate parameters are required together; legacy releases remain loopback-only.
+Optional normal-network TLS backend: --shadowtls-handshake-port <local port> --shadowtls-sni <certificate DNS name>
 Installs and starts only xboard-node-snell.service.
 HELP
 }
 panel=""; token=""; scope_id=""; machine_id=""; ca_input=""
-candidate_tag=""; expected_node=""; expected_core=""; network_ip=""
+candidate_tag=""; expected_node=""; expected_core=""; network_ip=""; shadow_port=""; shadow_sni=""
 while (($#)); do
   case "$1" in
     --panel) (($# >= 2)) || usage; panel=$2; shift 2 ;;
@@ -34,6 +35,8 @@ while (($#)); do
     --expected-node) (($# >= 2)) || usage; expected_node=$2; shift 2 ;;
     --expected-core) (($# >= 2)) || usage; expected_core=$2; shift 2 ;;
     --network-listen-ip) (($# >= 2)) || usage; network_ip=$2; shift 2 ;;
+    --shadowtls-handshake-port) (($# >= 2)) || usage; shadow_port=$2; shift 2 ;;
+    --shadowtls-sni) (($# >= 2)) || usage; shadow_sni=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage; fail "unknown argument: $1" ;;
   esac
@@ -42,7 +45,7 @@ done
 [[ -n "$panel" && -n "$token" && -n "$scope_id" && -n "$machine_id" ]] || usage
 [[ "$token" =~ ^[a-f0-9]{64}$ ]] || fail "invalid scope token"
 [[ "$scope_id" =~ ^[1-9][0-9]{0,17}$ && "$machine_id" =~ ^[1-9][0-9]{0,17}$ ]] || fail "invalid scope or Machine ID"
-if [[ -n "$candidate_tag$expected_node$expected_core$network_ip" ]]; then
+if [[ -n "$candidate_tag$expected_node$expected_core$network_ip$shadow_port$shadow_sni" ]]; then
   [[ "$candidate_tag" =~ ^m6\.9-uat-r5-[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && "$expected_node" =~ ^[a-f0-9]{40}$ && "$expected_core" =~ ^[a-f0-9]{40}$ && -n "$network_ip" ]] ||
     fail "normal-network candidate requires exact release, node/core revisions and listener"
   readonly release_tag="$candidate_tag"
@@ -54,8 +57,8 @@ command -v curl >/dev/null || fail "curl is required"
 command -v unzip >/dev/null || fail "unzip is required"
 command -v python3 >/dev/null || fail "python3 is required"
 command -v sha256sum >/dev/null || fail "sha256sum is required"
-python3 - "$panel" "$network_ip" <<'PY'
-import ipaddress,sys
+python3 - "$panel" "$network_ip" "$shadow_port" "$shadow_sni" <<'PY'
+import ipaddress,re,sys
 from urllib.parse import urlsplit
 u=urlsplit(sys.argv[1])
 if u.scheme != "https" or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ("", "/"):
@@ -65,6 +68,10 @@ if sys.argv[2]:
     except ValueError: raise SystemExit("network listener must be an explicit IPv4 address")
     if str(ip)!=sys.argv[2] or (not ip.is_unspecified and (ip.is_loopback or ip.is_link_local or ip.is_multicast or int(ip)==0xffffffff or int(ip)>>24==0 or int(ip)>>28==15)):
         raise SystemExit("invalid normal-network listener")
+if sys.argv[3] or sys.argv[4]:
+    port,sni=sys.argv[3:5]
+    if not sys.argv[2] or not re.fullmatch(r"[1-9][0-9]{3,4}",port) or not 1024<=int(port)<=65535 or len(sni)>253 or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",sni) or re.fullmatch(r"[0-9.]+",sni):
+        raise SystemExit("invalid operator-owned TLS backend")
 PY
 case "$(uname -m)" in
   x86_64|amd64) arch="linux-amd64" ;;
@@ -172,6 +179,7 @@ chmod 0600 "$token_file"
 unset token
 bind_args=(bind-machine --panel-url "$panel" --scope-id "$scope_id" --machine-id "$machine_id" --token-file "$token_file")
 if [[ -n "$network_ip" ]]; then bind_args+=(--network-listen-ip "$network_ip" --watch --devices); fi
+if [[ -n "$shadow_port" ]]; then bind_args+=(--shadowtls-handshake-port "$shadow_port" --shadowtls-sni "$shadow_sni"); fi
 if [[ -n "$ca_input" ]]; then
   [[ -f "$ca_input" && ! -L "$ca_input" ]] || fail "invalid CA file"
   ca_file="$tmp/panel-ca.pem"

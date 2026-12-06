@@ -40,3 +40,19 @@ func TestManagedNetworkReadiness(t *testing.T){
  if calls!=2{t.Fatal("unexpected requests",calls)}
  if c.validateNetwork(Snapshot{NetworkSubscriptionReady:true})==nil{t.Fatal("legacy accepted unsolicited readiness")}
 }
+
+func TestNetworkShadowTLSContract(t *testing.T){
+ c:=&ControlClient{nodeID:1,billing:true,isolate:true}
+ n,e:=c.WithNetworkListenIP("0.0.0.0");if e!=nil{t.Fatal(e)}
+ p:=ShadowTLSNetwork{HandshakePort:44443,SNI:"tls.example.invalid"}
+ w,e:=n.WithNetworkShadowTLS(p);if e!=nil||w.TransportContract()!=2||n.TransportContract()!=0{t.Fatal("explicit network TLS policy",e)}
+ gen:=int64(1)
+ s:=Snapshot{NetworkContract:1,TransportContract:2,TransportGeneration:&gen,Port:44444,DerivationKey:strings.Repeat("a",64),
+  ShadowTLS:&ShadowTLSOffer{Password:strings.Repeat("b",64),HandshakePort:p.HandshakePort,Network:true,SNI:p.SNI}}
+ if w.validateTransport(s)!=nil||w.validateNetwork(s)!=nil||n.validateTransport(s)==nil{t.Fatal("network ShadowTLS contract mismatch")}
+ for _,mut:=range []func(*Snapshot){
+  func(v *Snapshot){v.ShadowTLS.SNI="other.example.invalid"},func(v *Snapshot){v.ShadowTLS.HandshakePort=44445},
+  func(v *Snapshot){v.ShadowTLS.TargetPort=44446},func(v *Snapshot){v.ShadowTLS.Network=false},func(v *Snapshot){v.TransportContract=1},
+ }{v:=s;o:=*s.ShadowTLS;v.ShadowTLS=&o;mut(&v);if w.validateTransport(v)==nil{t.Fatal("unsafe transport accepted")}}
+ s.ShadowTLS=nil;if w.validateTransport(s)!=nil||w.validateNetwork(s)!=nil{t.Fatal("plain and wrapped nodes must coexist")}
+}

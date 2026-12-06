@@ -53,6 +53,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         req=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         out={"scope_id":1,"kind":"machine","native_machine_id":1,"nodes":[]}
         if req.get("network_contract")==1: out["network_contract"]=1
+        if req.get("network_shadowtls"): out["transport_contract"]=2
         body=json.dumps(out).encode()
         self.send_response(200); self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
 srv=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
@@ -138,7 +139,7 @@ rm -rf -- "$state" "$conf"
 candidate="$fixture/candidate"
 cp -a "$bundle" "$candidate"
 node_revision=$("$candidate/xboard-node-snell" version | awk '{print $3}')
-core_revision=24451a7a89b60e1bc19a2eb5e3a54b7dbed44b97
+core_revision=2195fa289c26ed3c6fd2fe9a6a7a600aeca3b9c0
 python3 - "$candidate" "$node_revision" "$core_revision" <<'PY'
 import json,pathlib,sys
 p=pathlib.Path(sys.argv[1])
@@ -153,10 +154,12 @@ fi
 test ! -e /usr/local/bin/xboard-node-snell
 XSE_INSTALL_CI=1 XSE_RELEASE_BUNDLE="$candidate" GITHUB_ACTIONS=true bash deploy/snell/install-snell.sh \
     --panel "$panel" --token "$(cat "$fixture/token")" --scope-id 1 --machine-id 1 --ca-file "$fixture/ca.pem" \
-    --candidate-tag m6.9-uat-r5-ci --expected-node "$node_revision" --expected-core "$core_revision" --network-listen-ip 0.0.0.0
+    --candidate-tag m6.9-uat-r5-ci --expected-node "$node_revision" --expected-core "$core_revision" --network-listen-ip 0.0.0.0 \
+    --shadowtls-handshake-port 44443 --shadowtls-sni tls.example.invalid
 python3 - "$conf/config.json" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1])); assert d["network_listen_ip"]=="0.0.0.0" and d["watch"] and d["devices"]
+assert d["network_shadowtls"]=={"handshake_port":44443,"sni":"tls.example.invalid"}
 PY
 test "$(systemctl is-active xboard-node-snell.service)" = active
 "$ctl" service stop

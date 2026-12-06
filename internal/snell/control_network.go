@@ -19,7 +19,7 @@ func(c *ControlClient) WithNetworkListenIP(ip string)(*ControlClient,error){
 func(c *ControlClient) NetworkListenIP()string{return c.networkListenIP}
 func(c *ControlClient) NetworkContract()int{if c.networkListenIP!=""{return 1};return 0}
 func(c *ControlClient) validateNetwork(s Snapshot)error{
- if (s.NetworkSubscriptionReady&&s.NetworkContract!=1)||s.NetworkContract!=c.NetworkContract()||(s.NetworkContract!=0&&(c.shadowLab!=nil||s.ShadowTLS!=nil||c.ingressIP!=""||s.IngressIP!=""||!c.billing||!c.isolate||c.resetDrain||c.quotaReservation)){
+ if (s.NetworkSubscriptionReady&&s.NetworkContract!=1)||s.NetworkContract!=c.NetworkContract()||(s.NetworkContract!=0&&(c.shadowLab!=nil||(s.ShadowTLS!=nil&&(c.networkShadow==nil||!s.ShadowTLS.Network))||c.ingressIP!=""||s.IngressIP!=""||!c.billing||!c.isolate||c.resetDrain||c.quotaReservation)){
   return errors.New("snell: invalid managed network contract")
  }
  return nil

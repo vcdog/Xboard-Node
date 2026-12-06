@@ -119,7 +119,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   }
   if effectiveShadow!=nil{
    if e:=effectiveShadow.ValidateNode(snapshot.Port,snapshot.DerivationKey);e!=nil{return e}
-   next.SnellPreview.ShadowTLS=&model.SnellShadowTLSPreviewSpec{Password:effectiveShadow.Password,HandshakePort:effectiveShadow.HandshakePort,TargetPort:effectiveShadow.TargetPort}
+   next.SnellPreview.ShadowTLS=&model.SnellShadowTLSPreviewSpec{Password:effectiveShadow.Password,HandshakePort:effectiveShadow.HandshakePort,TargetPort:effectiveShadow.TargetPort,Network:effectiveShadow.Network,SNI:effectiveShadow.SNI}
   }
   if spec!=nil&&!reflect.DeepEqual(spec,next){return errors.New("snell: preview config changed; restart required")}
   if beforeApply!=nil{if e:=beforeApply(&snapshot);e!=nil{return e}}

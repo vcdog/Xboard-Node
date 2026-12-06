@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -158,7 +159,7 @@ func recoverMachinePending(c settings, out io.Writer) error {
 			child.StateDir != item.dir || child.TokenFile != c.TokenFile ||
 			child.CAFile != c.CAFile || child.RefreshSeconds != c.RefreshSeconds ||
 			child.SampleMilliseconds != c.SampleMilliseconds || child.Watch != c.Watch ||
-			child.Devices != c.Devices || child.EnableUDP != c.EnableUDP || child.Ingress != nil || child.NetworkListenIP != c.NetworkListenIP ||
+			child.Devices != c.Devices || child.EnableUDP != c.EnableUDP || child.Ingress != nil || child.NetworkListenIP != c.NetworkListenIP || !reflect.DeepEqual(child.NetworkShadowTLS,c.NetworkShadowTLS) ||
 			!client.IsBillingPreview() || !client.IsIsolationPreview() {
 			return fmt.Errorf("node %d child configuration does not match its parent Machine", item.id)
 		}

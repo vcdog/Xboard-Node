@@ -67,6 +67,8 @@ type SnellShadowTLSPreviewSpec struct {
 	Password string `json:"-"`
 	HandshakePort int
 	TargetPort int
+	Network bool
+	SNI string
 }
 
 type SnellIngressPreviewSpec struct {

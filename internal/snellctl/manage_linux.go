@@ -13,6 +13,7 @@ import (
  "strconv"
  "strings"
 
+ "github.com/cedar2025/xboard-node/internal/snell"
  "github.com/cedar2025/xboard-node/internal/snellconfig"
  "golang.org/x/sys/unix"
 )
@@ -61,7 +62,7 @@ func initConfig(args []string,forced string)error{
  f:=flags("config init");mode:=f.String("mode",forced,"");url:=f.String("panel-url","","");scope:=f.Int64("scope-id",0,"")
  node:=f.Int64("node-id",0,"");machine:=f.Int64("machine-id",0,"");token:=f.String("token-file","","");ca:=f.String("ca-file","","")
  refresh:=f.Int("refresh-seconds",0,"");sample:=f.Int("sample-milliseconds",0,"")
- watch:=f.Bool("watch",false,"");devices:=f.Bool("devices",false,"");networkIP:=f.String("network-listen-ip","","explicit IPv4 listener; normal Machine mode")
+ watch:=f.Bool("watch",false,"");devices:=f.Bool("devices",false,"");networkIP:=f.String("network-listen-ip","","explicit IPv4 listener; normal Machine mode");shadowPort:=f.Int("shadowtls-handshake-port",0,"operator-owned localhost TLS port");shadowSNI:=f.String("shadowtls-sni","","TLS backend certificate name")
  if badArgs(f,args)||(*mode!="node"&&*mode!="machine")||forced!=""&&forced!=*mode||*scope<=0||
   (*mode=="node"&&(*node<=0||*machine!=0))||(*mode=="machine"&&(*machine<=0||*node!=0))||*token==""{
   return fmt.Errorf("%w: invalid binding arguments; see --help",errUsage)
@@ -80,6 +81,9 @@ func initConfig(args []string,forced string)error{
  key:=strings.TrimSpace(string(raw));if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(key){return errors.New("invalid extension scope token")}
  t,e:=stagedFile("token",[]byte(key+"\n"),uid,gid);if e!=nil{return e};defer os.Remove(t)
  c:=snellconfig.Settings{PanelURL:*url,ScopeID:*scope,NodeID:*node,NativeMachineID:*machine,TokenFile:t,StateDir:stateDir,RefreshSeconds:*refresh,SampleMilliseconds:*sample,Watch:*watch,Devices:*devices,NetworkListenIP:*networkIP}
+ if *shadowPort!=0||*shadowSNI!=""{
+  p:=snell.ShadowTLSNetwork{HandshakePort:*shadowPort,SNI:*shadowSNI};if *networkIP==""||p.Validate()!=nil{return errors.New("invalid explicit network ShadowTLS backend")};c.NetworkShadowTLS=&p
+ }
  caStage:=""
  if *ca!=""{
   raw,e=readRootFile(*ca,262144);if e!=nil{return errors.New("root-owned private CA file required")}

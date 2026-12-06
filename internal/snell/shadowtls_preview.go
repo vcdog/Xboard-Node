@@ -1,21 +1,32 @@
 package snell
 
-import "errors"
+import (
+ "errors"
+ "net/netip"
+ "regexp"
+)
 
-// Local operator-owned test parameters; never accepted from panel JSON.
-// No public listener or arbitrary handshake hostname in this stage.
+// Lab fixtures and explicitly negotiated network TLS backends remain separate.
+// The handshake backend is always fixed to operator-owned localhost TLS.
 type ShadowTLSConfig struct {
  Password string `json:"-"`
  HandshakePort int
  TargetPort int
+ Network bool
+ SNI string
 }
 type ShadowTLSWire struct {
  Password string `json:"password"`
  HandshakePort int `json:"handshake_port"`
+ NetworkMode bool `json:"network_mode,omitempty"`
 }
 func(c ShadowTLSConfig) Validate()error{
- if !derivationKeyPattern.MatchString(c.Password)||c.HandshakePort<1024||c.HandshakePort>65535||
-  c.TargetPort<1024||c.TargetPort>65535||c.HandshakePort==c.TargetPort{
+ if !derivationKeyPattern.MatchString(c.Password)||c.HandshakePort<1024||c.HandshakePort>65535{
+  return errors.New("snell: invalid ShadowTLS credential or handshake port")
+ }
+ if c.Network {
+  if c.TargetPort!=0||!validShadowSNI(c.SNI){return errors.New("snell: invalid network ShadowTLS backend")}
+ }else if c.SNI!=""||c.TargetPort<1024||c.TargetPort>65535||c.HandshakePort==c.TargetPort{
   return errors.New("snell: invalid restricted ShadowTLS v3 local parameters")
  }
  return nil
@@ -43,19 +54,28 @@ func(c ShadowTLSConfig) ValidateNode(port int,key string)error{
  type ShadowTLSOffer struct {
   Password string `json:"password"`
   HandshakePort int `json:"handshake_port"`
-  TargetPort int `json:"target_port"`
+  TargetPort int `json:"target_port,omitempty"`
+  Network bool `json:"network,omitempty"`
+  SNI string `json:"sni,omitempty"`
  }
  func (v ShadowTLSOffer) Config() ShadowTLSConfig {
-  return ShadowTLSConfig{Password:v.Password,HandshakePort:v.HandshakePort,TargetPort:v.TargetPort}
+  return ShadowTLSConfig{Password:v.Password,HandshakePort:v.HandshakePort,TargetPort:v.TargetPort,Network:v.Network,SNI:v.SNI}
  }
  func(c *ControlClient) WithShadowTLSLab(v ShadowTLSLab)(*ControlClient,error){
   if e:=v.Validate();e!=nil{return nil,e}
-  if c.ingressIP!=""||c.resetDrain||c.quotaReservation||(c.nodeID>0&&(!c.billing||!c.isolate)){
+  if c.ingressIP!=""||c.networkListenIP!=""||c.resetDrain||c.quotaReservation||(c.nodeID>0&&(!c.billing||!c.isolate)){
    return nil,errors.New("snell: ShadowTLS lab requires compatible isolated accounting")
   }
   next:=*c;next.shadowLab=&v;return &next,nil
  }
  func(c *ControlClient) validateTransport(s Snapshot)error{
+  if c.networkShadow!=nil{
+   if s.TransportContract!=2||s.TransportGeneration==nil||*s.TransportGeneration<0||s.ShadowTLSSubscriptionReady{return errors.New("snell: normal network transport contract required")}
+   if s.ShadowTLS==nil{return nil}
+   if *s.TransportGeneration==0||!s.ShadowTLS.Network||s.ShadowTLS.HandshakePort!=c.networkShadow.HandshakePort||s.ShadowTLS.SNI!=c.networkShadow.SNI||s.ShadowTLS.Config().ValidateNode(s.Port,s.DerivationKey)!=nil{return errors.New("snell: network TLS backend differs from local policy")}
+   return nil
+  }
+  if s.ShadowTLS!=nil&&s.ShadowTLS.Network{return errors.New("snell: unrequested network ShadowTLS")}
   if s.ShadowTLSSubscriptionReady&&s.ShadowTLS==nil{return errors.New("snell: subscription readiness requires wrapped transport")}
   if c.shadowLab==nil {
    if s.TransportContract!=0||s.TransportGeneration!=nil||s.ShadowTLS!=nil{return errors.New("snell: unrequested transport configuration")}
@@ -69,3 +89,20 @@ func(c ShadowTLSConfig) ValidateNode(port int,key string)error{
   }
   return nil
  }
+
+var shadowSNIPattern=regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+func validShadowSNI(value string)bool{
+ if len(value)>253||!shadowSNIPattern.MatchString(value){return false};_,e:=netip.ParseAddr(value);return e!=nil
+}
+type ShadowTLSNetwork struct{
+ HandshakePort int `json:"handshake_port"`
+ SNI string `json:"sni"`
+}
+func(v ShadowTLSNetwork) Validate()error{
+ if v.HandshakePort<1024||v.HandshakePort>65535||!validShadowSNI(v.SNI){return errors.New("snell: invalid operator-owned TLS backend")};return nil
+}
+func(c *ControlClient) WithNetworkShadowTLS(v ShadowTLSNetwork)(*ControlClient,error){
+ if v.Validate()!=nil||c.NetworkContract()!=1||c.shadowLab!=nil||c.ingressIP!=""||c.resetDrain||c.quotaReservation||(c.nodeID>0&&(!c.billing||!c.isolate)){return nil,errors.New("snell: network ShadowTLS requires explicit normal-network policy")}
+ next:=*c;next.networkShadow=&v;return &next,nil
+}
+func(c *ControlClient) TransportContract()int{if c.networkShadow!=nil{return 2};if c.shadowLab!=nil{return 1};return 0}

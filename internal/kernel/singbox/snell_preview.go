@@ -26,7 +26,7 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 		return snellcfg.PSKInbound{}, errors.New("snell: local loopback preview only")
 	}
 	if n.SnellPreview.NetworkMode {
-		if !snellcfg.ValidNetworkListenIP(n.ListenIP)||n.SnellPreview.Ingress!=nil||n.SnellPreview.ShadowTLS!=nil||n.SnellPreview.QuotaReservation{return snellcfg.PSKInbound{},errors.New("snell: invalid managed network listener")}
+		if !snellcfg.ValidNetworkListenIP(n.ListenIP)||n.SnellPreview.Ingress!=nil||(n.SnellPreview.ShadowTLS!=nil&&!n.SnellPreview.ShadowTLS.Network)||n.SnellPreview.QuotaReservation{return snellcfg.PSKInbound{},errors.New("snell: invalid managed network listener")}
 	}else if n.SnellPreview.Ingress==nil {
 		if n.ListenIP!=""&&n.ListenIP!="127.0.0.1"{return snellcfg.PSKInbound{},errors.New("snell: local loopback preview only")}
 	}else{
@@ -37,9 +37,9 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 		}
 	}
 	if p:=n.SnellPreview.ShadowTLS;p!=nil{
-		c:=snellcfg.ShadowTLSConfig{Password:p.Password,HandshakePort:p.HandshakePort,TargetPort:p.TargetPort}
+		c:=snellcfg.ShadowTLSConfig{Password:p.Password,HandshakePort:p.HandshakePort,TargetPort:p.TargetPort,Network:p.Network,SNI:p.SNI}
 		if c.ValidateNode(n.ServerPort,n.SnellPreview.DerivationKey)!=nil||n.SnellPreview.Ingress!=nil||n.SnellPreview.EnableUDP||
-			n.SnellPreview.QuotaReservation||n.ListenIP!="127.0.0.1"{return snellcfg.PSKInbound{},errors.New("snell: invalid restricted ShadowTLS preview")}
+			n.SnellPreview.QuotaReservation||p.Network!=n.SnellPreview.NetworkMode||(!p.Network&&n.ListenIP!="127.0.0.1"){return snellcfg.PSKInbound{},errors.New("snell: invalid restricted ShadowTLS preview")}
 	}
 	list := make([]snellcfg.User, len(users))
 	for i,u := range users { list[i] = snellcfg.User{ID:int64(u.ID), UUID:u.UUID} }
@@ -50,7 +50,7 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 	if err!=nil{return snellcfg.PSKInbound{},err}
 	if n.SnellPreview.NetworkMode{in.Listen=n.ListenIP}
 	if n.SnellPreview.Ingress!=nil{in.Listen=n.SnellPreview.Ingress.ListenIP}
-	if p:=n.SnellPreview.ShadowTLS;p!=nil{in.ShadowTLS=&snellcfg.ShadowTLSWire{Password:p.Password,HandshakePort:p.HandshakePort}}
+	if p:=n.SnellPreview.ShadowTLS;p!=nil{in.ShadowTLS=&snellcfg.ShadowTLSWire{Password:p.Password,HandshakePort:p.HandshakePort,NetworkMode:p.Network}}
 	// Preserve real UID/UUID for independent PSK derivation, but use a
 	// distinct internal authenticated name per grant counter slot.
 	aliases:=map[string]string{}
@@ -101,7 +101,7 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 			{"inbound":in.Tag,"action":"reject"},
 		}}
 	}
-	if p:=n.SnellPreview.ShadowTLS;p!=nil{
+	if p:=n.SnellPreview.ShadowTLS;p!=nil&&!p.Network{
 		// Outer handshake is an operator-owned local TLS fixture. Only
 		// successfully inner-authenticated TCP can reach the local echo
 		// destination via the normal tracker, never arbitrary egress.

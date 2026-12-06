@@ -26,8 +26,8 @@ func(c *ControlClient) MachineInventory(ctx context.Context,machineID int64)([]i
   TransportContract int `json:"transport_contract,omitempty"`
   NetworkContract int `json:"network_contract,omitempty"`
  }
- if e:=c.post(ctx,"inventory",struct{ShadowLab *ShadowTLSLab `json:"shadowtls_lab,omitempty"`;NetworkContract int `json:"network_contract,omitempty"`}{c.shadowLab,c.NetworkContract()},&reply);e!=nil{return nil,e}
- if (c.shadowLab!=nil&&reply.TransportContract!=1)||(c.shadowLab==nil&&reply.TransportContract!=0){return nil,errors.New("snell: invalid inventory transport contract")}
+ if e:=c.post(ctx,"inventory",struct{ShadowLab *ShadowTLSLab `json:"shadowtls_lab,omitempty"`;NetworkContract int `json:"network_contract,omitempty"`;NetworkShadow *ShadowTLSNetwork `json:"network_shadowtls,omitempty"`}{c.shadowLab,c.NetworkContract(),c.networkShadow},&reply);e!=nil{return nil,e}
+ if reply.TransportContract!=c.TransportContract(){return nil,errors.New("snell: invalid inventory transport contract")}
  if reply.NetworkContract!=c.NetworkContract(){return nil,errors.New("snell: invalid inventory network contract")}
  if reply.ScopeID!=c.scopeID||reply.Kind!="machine"||reply.NativeMachineID!=machineID||
     reply.Nodes==nil||len(reply.Nodes)>MaxMachineNodes{
