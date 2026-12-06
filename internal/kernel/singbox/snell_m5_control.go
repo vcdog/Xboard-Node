@@ -31,6 +31,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   (ingress.Validate()!=nil||ingress.ListenIP!=client.IngressIP()||udp||!client.IsIsolationPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview())){
   return errors.New("snell: fresh restricted runtime required")
  }
+ if client.NetworkListenIP()!=""&&(!client.IsIsolationPreview()||!client.IsBillingPreview()||client.IsResetDrainPreview()||client.IsQuotaReservationPreview()||ingress!=nil||shadow!=nil){return errors.New("snell: normal network requires compatible managed accounting")}
  if shadow!=nil&&(shadow.Validate()!=nil||ingress!=nil||udp||!client.IsIsolationPreview()||!client.IsBillingPreview()||
   client.IsResetDrainPreview()||client.IsQuotaReservationPreview()){
   return errors.New("snell: ShadowTLS requires isolated compatible TCP accounting")
@@ -82,7 +83,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
    }
    cancel()
   }
-  ip:="127.0.0.1";if ingress!=nil{ip=ingress.ListenIP}
+  ip:="127.0.0.1";if ingress!=nil{ip=ingress.ListenIP};if client.NetworkListenIP()!=""{ip=client.NetworkListenIP()}
   transport:="";if shadow!=nil||snapshot.ShadowTLS!=nil{transport="shadowtls-v3"}
   client.ObserveRuntime(snellcfg.RuntimeObservation{ScopeID:snapshot.ScopeID,NodeID:snapshot.NodeID,Transport:transport,
    Version:snapshot.Version,Mode:snapshot.Mode,ListenIP:ip,Port:snapshot.Port,Users:len(snapshot.Users),
@@ -97,6 +98,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
    next.ListenIP=ingress.ListenIP
    next.SnellPreview.Ingress=&model.SnellIngressPreviewSpec{ListenIP:ingress.ListenIP,SourceIP:ingress.SourceIP,TargetPort:ingress.TargetPort}
   }
+  if client.NetworkListenIP()!=""{next.ListenIP=client.NetworkListenIP();next.SnellPreview.NetworkMode=true}
   if snapshot.TransportGeneration!=nil{g:=*snapshot.TransportGeneration;next.SnellPreview.TransportGeneration=&g}
   effectiveShadow:=shadow
   if snapshot.ShadowTLS!=nil{

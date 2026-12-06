@@ -25,7 +25,9 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 		n.TLS != 0 || n.SnellPreview.ServerPSK != "" {
 		return snellcfg.PSKInbound{}, errors.New("snell: local loopback preview only")
 	}
-	if n.SnellPreview.Ingress==nil {
+	if n.SnellPreview.NetworkMode {
+		if !snellcfg.ValidNetworkListenIP(n.ListenIP)||n.SnellPreview.Ingress!=nil||n.SnellPreview.ShadowTLS!=nil||n.SnellPreview.QuotaReservation{return snellcfg.PSKInbound{},errors.New("snell: invalid managed network listener")}
+	}else if n.SnellPreview.Ingress==nil {
 		if n.ListenIP!=""&&n.ListenIP!="127.0.0.1"{return snellcfg.PSKInbound{},errors.New("snell: local loopback preview only")}
 	}else{
 		p:=n.SnellPreview.Ingress
@@ -46,6 +48,7 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 		DerivationKey:n.SnellPreview.DerivationKey, Mode:n.SnellPreview.Mode,
 	}, list)
 	if err!=nil{return snellcfg.PSKInbound{},err}
+	if n.SnellPreview.NetworkMode{in.Listen=n.ListenIP}
 	if n.SnellPreview.Ingress!=nil{in.Listen=n.SnellPreview.Ingress.ListenIP}
 	if p:=n.SnellPreview.ShadowTLS;p!=nil{in.ShadowTLS=&snellcfg.ShadowTLSWire{Password:p.Password,HandshakePort:p.HandshakePort}}
 	// Preserve real UID/UUID for independent PSK derivation, but use a
@@ -80,6 +83,14 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 	cfg := M{"log":M{"level":"error"}, "inbounds":[]snellcfg.PSKInbound{in},
 		"outbounds":[]M{{"type":"direct","tag":"direct"}},
 		"route":M{"final":"direct"}}
+	if n.SnellPreview.NetworkMode{
+		// Resolve before filtering; host egress policy is also required.
+		cfg["route"]=M{"final":"direct","rules":[]M{
+			{"inbound":in.Tag,"action":"resolve"},
+			{"inbound":in.Tag,"ip_is_private":true,"action":"reject"},
+			{"inbound":in.Tag,"ip_cidr":[]string{"0.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16","224.0.0.0/4","240.0.0.0/4","::/128","::1/128","::ffff:0:0/96","fc00::/7","fe80::/10","ff00::/8"},"action":"reject"},
+		}}
+	}
 	if p:=n.SnellPreview.Ingress;p!=nil{
 		// Only the explicitly configured private source may reach a
 		// disposable local TCP echo target. No generic egress, DNS,

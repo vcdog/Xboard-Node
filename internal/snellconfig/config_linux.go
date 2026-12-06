@@ -34,6 +34,7 @@ type Settings struct {
  EnableUDP bool `json:"enable_udp,omitempty"`
  Ingress *snell.IngressConfig `json:"ingress_preview,omitempty"`
  ShadowLab *snell.ShadowTLSLab `json:"shadowtls_lab,omitempty"`
+ NetworkListenIP string `json:"network_listen_ip,omitempty"`
 }
 
 func AbsoluteClean(p string) bool {
@@ -84,6 +85,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
  if machine{
   if c.NodeID!=0||c.NativeMachineID<=0{return c,nil,errors.New("machine mode requires native_machine_id and no node_id")}
  }else if c.NodeID<=0||c.NativeMachineID!=0{return c,nil,errors.New("node mode requires node_id and no native_machine_id")}
+ if c.NetworkListenIP!=""&&(c.Ingress!=nil||c.ShadowLab!=nil||!snell.ValidNetworkListenIP(c.NetworkListenIP)){return c,nil,errors.New("invalid normal network listener settings")}
  if c.Ingress!=nil{
   if machine||c.EnableUDP||c.Ingress.Validate()!=nil{return c,nil,errors.New("invalid single-node private ingress preview")}
  }
@@ -106,6 +108,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
   client,e:=snell.NewMachineControlClientWithRoots(c.PanelURL,strings.TrimSpace(string(token)),c.ScopeID,roots)
   if e!=nil{return c,nil,errors.New("invalid panel HTTPS or scoped credential configuration")}
   if c.ShadowLab!=nil{client,e=client.WithShadowTLSLab(*c.ShadowLab);if e!=nil{return c,nil,e}}
+  if c.NetworkListenIP!=""{client,e=client.WithNetworkListenIP(c.NetworkListenIP);if e!=nil{return c,nil,e}}
   return c,client,nil
  }
  client,e:=snell.NewControlClientWithRoots(c.PanelURL,strings.TrimSpace(string(token)),c.ScopeID,c.NodeID,roots)
@@ -115,6 +118,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
  if c.Devices{client=client.NativeCompatibleDevicesPreview()}
  if c.Watch{client=client.WatchPreview()}
  if c.ShadowLab!=nil{client,e=client.WithShadowTLSLab(*c.ShadowLab);if e!=nil{return c,nil,e}}
+ if c.NetworkListenIP!=""{client,e=client.WithNetworkListenIP(c.NetworkListenIP);if e!=nil{return c,nil,e}}
  return c,client,nil
 }
 

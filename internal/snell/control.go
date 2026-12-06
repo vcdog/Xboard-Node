@@ -34,6 +34,7 @@ type ControlClient struct {
  runtimeWatch chan RuntimeSample // ephemeral, unbuffered, never persisted
  devices bool // native-compatible device observations
  ingressIP string // explicit restricted private single-node preview
+ networkListenIP string // local operator consent; never supplied by panel
  shadowLab *ShadowTLSLab // explicit local fixture ports
  runtimeObserver func(RuntimeObservation) // optional, diagnostic only
 }
@@ -58,6 +59,7 @@ type Snapshot struct {
  Mode string `json:"mode"`
  Port int `json:"port"`
  IngressIP string `json:"ingress_ip,omitempty"`
+ NetworkContract int `json:"network_contract,omitempty"`
  TransportContract int `json:"transport_contract,omitempty"`
  TransportGeneration *int64 `json:"transport_generation,omitempty"`
  ShadowTLS *ShadowTLSOffer `json:"shadowtls,omitempty"`
@@ -138,7 +140,7 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
  start:=time.Now()
  nonce,e:=randomID();if e!=nil{return Snapshot{},e}
  var s Snapshot
- if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`;ResetDrain bool `json:"reset_drain,omitempty"`;QuotaReservation bool `json:"quota_reservation,omitempty"`;QuotaInstance string `json:"quota_instance,omitempty"`;IngressIP string `json:"ingress_ip,omitempty"`;ShadowLab *ShadowTLSLab `json:"shadowtls_lab,omitempty"`}{c.nodeID,nonce,c.billing,c.resetDrain,c.quotaReservation,c.quotaInstance,c.ingressIP,c.shadowLab},&s);e!=nil{return Snapshot{},e}
+ if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`;ResetDrain bool `json:"reset_drain,omitempty"`;QuotaReservation bool `json:"quota_reservation,omitempty"`;QuotaInstance string `json:"quota_instance,omitempty"`;IngressIP string `json:"ingress_ip,omitempty"`;ShadowLab *ShadowTLSLab `json:"shadowtls_lab,omitempty"`;NetworkContract int `json:"network_contract,omitempty"`}{c.nodeID,nonce,c.billing,c.resetDrain,c.quotaReservation,c.quotaInstance,c.ingressIP,c.shadowLab,c.NetworkContract()},&s);e!=nil{return Snapshot{},e}
  if s.ScopeID!=c.scopeID||s.NodeID!=c.nodeID||s.Nonce!=nonce||s.LeaseSeconds<1||s.LeaseSeconds>60||s.Users==nil||len(s.Users)>MaxPSKPreviewUsers||
   s.Port<1024||s.Port>65535||!derivationKeyPattern.MatchString(s.DerivationKey)||(s.Version!=5&&s.Version!=6)||
   (s.Mode!="default"&&s.Mode!="unshaped")||(s.Version==5&&s.Mode!="default"){
@@ -146,6 +148,7 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
  }
  if s.IngressIP!=c.ingressIP{return Snapshot{},errors.New("snell: ingress approval mismatch")}
  if e=c.validateTransport(s);e!=nil{return Snapshot{},e}
+ if e=c.validateNetwork(s);e!=nil{return Snapshot{},e}
  if s.QuotaInstance!=c.quotaInstance||(!c.quotaReservation&&s.QuotaInstance!=""){return Snapshot{},errors.New("snell: wrong quota instance")}
  ids:=map[int64]bool{};uuids:=map[string]bool{}
  for _,u:=range s.Users{

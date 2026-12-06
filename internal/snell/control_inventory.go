@@ -24,9 +24,11 @@ func(c *ControlClient) MachineInventory(ctx context.Context,machineID int64)([]i
   NativeMachineID int64 `json:"native_machine_id"`
   Nodes []int64 `json:"nodes"`
   TransportContract int `json:"transport_contract,omitempty"`
+  NetworkContract int `json:"network_contract,omitempty"`
  }
- if e:=c.post(ctx,"inventory",struct{ShadowLab *ShadowTLSLab `json:"shadowtls_lab,omitempty"`}{c.shadowLab},&reply);e!=nil{return nil,e}
+ if e:=c.post(ctx,"inventory",struct{ShadowLab *ShadowTLSLab `json:"shadowtls_lab,omitempty"`;NetworkContract int `json:"network_contract,omitempty"`}{c.shadowLab,c.NetworkContract()},&reply);e!=nil{return nil,e}
  if (c.shadowLab!=nil&&reply.TransportContract!=1)||(c.shadowLab==nil&&reply.TransportContract!=0){return nil,errors.New("snell: invalid inventory transport contract")}
+ if reply.NetworkContract!=c.NetworkContract(){return nil,errors.New("snell: invalid inventory network contract")}
  if reply.ScopeID!=c.scopeID||reply.Kind!="machine"||reply.NativeMachineID!=machineID||
     reply.Nodes==nil||len(reply.Nodes)>MaxMachineNodes{
   return nil,errors.New("snell: invalid managed machine inventory")
