@@ -69,7 +69,7 @@ if [[ -n "${XSE_M6_PACKAGE_DIR:-}" ]]; then
   install -m 0755 deploy/snell/install.sh "$tmp/xbctl-snell" "$XSE_M6_PACKAGE_DIR/"
   install -m 0644 deploy/snell/xboard-node-snell.service docs/snell-m6-executable.md "$XSE_M6_PACKAGE_DIR/"
   (cd "$XSE_M6_PACKAGE_DIR" && sha256sum xboard-node-snell install.sh xbctl-snell xboard-node-snell.service snell-m6-executable.md > SHA256SUMS.txt)
-  for script in deploy/snell/install.sh deploy/snell/test-install.sh; do bash -n "$script"; done
+  for script in deploy/snell/install.sh deploy/snell/install-snell.sh deploy/snell/test-install.sh; do bash -n "$script"; done
   # Build the exact previous Shell-edition Node from source, with the
   # same frozen core. Test a real installed legacy unit before fresh install.
   legacy_revision=46150cffcf018c2072a72aef792dd54f3a375b4c
