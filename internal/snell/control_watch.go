@@ -42,8 +42,13 @@ func(c *ControlClient)watchOnce(ctx context.Context,wake chan<- struct{})(ready 
 }
 func(c *ControlClient)watchOnceMode(ctx context.Context,wake chan<- struct{},runtime bool)(ready bool){
  transport,ok:=c.http.Transport.(*http.Transport)
- if !ok||transport.TLSClientConfig==nil||transport.TLSClientConfig.InsecureSkipVerify{return false}
- cfg:=transport.TLSClientConfig.Clone();cfg.MinVersion=tls.VersionTLS12
+ if !ok{return false}
+ // Clone the transport after net/http initializes its protocol defaults.
+ // Gorilla sends HTTP/1.1 Upgrade even when the HTTPS client negotiated h2.
+ cfg:=transport.Clone().TLSClientConfig
+ if cfg==nil||cfg.InsecureSkipVerify{return false}
+ cfg.MinVersion=tls.VersionTLS12
+ cfg.NextProtos=[]string{"http/1.1"}
  u,e:=url.Parse(c.origin);if e!=nil||u.Scheme!="https"{return false}
  u.Scheme="wss";u.Path="/api/v2/server/snell/native/watch"
  q:=url.Values{"node_id":[]string{strconv.FormatInt(c.nodeID,10)}}
