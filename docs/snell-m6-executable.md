@@ -15,10 +15,17 @@ Example schema (placeholders, not real credentials):
   "refresh_seconds":10,
   "sample_milliseconds":1000,
   "devices":false,
-  "watch":false,
   "enable_udp":false
 }
 ```
+
+### Watch discovery
+
+Omit `watch` to let a billing node discover Watch from a validated HTTPS snapshot. This applies to Machine children too. A single `X-Snell-Watch: 1` enables WSS on the same verified panel origin. The client uses HTTP/1.1 Upgrade at `/api/v2/server/snell/native/watch` with its existing Scope credential. No extra hostname, port or credential is required.
+
+An explicit `false` opts out locally. An explicit `true` also supports older panels that omit the header. A value of `0` or an ambiguous header disables Watch even with explicit `true`. The network installer keeps its existing `--watch` preference. The CLI reports `watch_mode` as `auto`, `enabled` or `disabled`. This is a preference, not a live connection count.
+
+Changing the panel switch requires no node restart. Watch hints trigger a new HTTPS snapshot. Optional runtime samples can use WSS. HTTPS refresh, lease expiry, authorization and settlement continue independently.
 
 Use check to validate local configuration without contacting the panel. Use run only against a scoped, billing-enabled synthetic preview node. SIGINT/SIGTERM invokes the existing durable accounting shutdown; failed persistence or settlement exits nonzero, never discard the state directory. The process stays bound to loopback. TLS verification is mandatory; optional ca_file replaces the trust roots. No arbitrary routes, custom inbounds, strict quota mode, public subscription or machine supervisor in this increment. A process-level CI fixture exercises a real binary, TCP echo payload, TLS control, immutable receipt, exclusive accounting lock, and SIGTERM. This is an isolated mock panel contract, not live Laravel binary acceptance.
 

@@ -41,6 +41,21 @@ func TestMachineRecoveryMarker(t *testing.T){
  n,_,e:=load(child);if e!=nil||n.NodeID!=11||n.NativeMachineID!=0||n.StateDir==c.StateDir{t.Fatal("child isolation",e)}
 }
 
+func TestMachineChildPreservesWatchPreference(t *testing.T){
+ _,c:=localSettings(t);c.NodeID=0;c.NativeMachineID=8
+ off,on:=false,true
+ for i,want:=range []*bool{nil,&off,&on}{
+  c.Watch=want
+  path,e:=childConfig(c,int64(20+i));if e!=nil{t.Fatal(e)}
+  raw,e:=os.ReadFile(path);if e!=nil{t.Fatal(e)}
+  var child settings
+  if e=json.Unmarshal(raw,&child);e!=nil{t.Fatal(e)}
+  same:=child.Watch==nil&&want==nil||child.Watch!=nil&&want!=nil&&*child.Watch==*want
+  if !same{t.Fatalf("watch preference not propagated: want %v got %v",want,child.Watch)}
+  if want==nil&&bytes.Contains(raw,[]byte(`"watch"`)){t.Fatal("automatic preference was serialized as explicit")}
+ }
+}
+
 func TestM6MachineSupervisorWire(t *testing.T){
  binary:=os.Getenv("XSE_M6_TEST_BINARY")
  if binary==""{t.Skip("requires built executable")}

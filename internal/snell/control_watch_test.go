@@ -127,3 +127,55 @@ func TestRuntimeWatchFallsBackToLegacyReadOnly(t *testing.T){
  if <-seen!="node_id=11&runtime=2"||<-seen!="node_id=11"{t.Fatal("incorrect fallback order")}
  cancel();<-done
 }
+
+func TestWatchAutomaticSnapshotHeaderToggleAndLegacyPolicy(t *testing.T){
+ var header atomic.Int32;header.Store(1)
+ var snapshots atomic.Int32
+ var connections atomic.Int32
+ var active atomic.Int32
+ connected:=make(chan struct{},2);disconnected:=make(chan struct{},2)
+ up:=websocket.Upgrader{}
+ c,_:=testControl(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.Header.Get("Authorization")!="Bearer "+strings.Repeat("a",64){w.WriteHeader(401);return}
+  if r.URL.Path=="/api/v2/server/snell/native/watch"{
+   if n:=active.Add(1);n!=1{t.Errorf("duplicate watch workers: %d",n)}
+   connections.Add(1);defer active.Add(-1)
+   conn,e:=up.Upgrade(w,r,nil);if e!=nil{return};defer conn.Close()
+   if e=conn.WriteJSON(map[string]any{"event":"ready","scope_id":1,"node_id":11});e!=nil{return}
+   connected<-struct{}{}
+   _,_,_=conn.ReadMessage();disconnected<-struct{}{}
+   return
+  }
+  var req struct{Nonce string `json:"nonce"`}
+  _=json.NewDecoder(r.Body).Decode(&req)
+  switch header.Load(){case 0:w.Header().Set("X-Snell-Watch","0");case 1:w.Header().Set("X-Snell-Watch","1")}
+  snapshots.Add(1)
+  _=json.NewEncoder(w).Encode(Snapshot{ScopeID:1,NodeID:11,Nonce:req.Nonce,LeaseSeconds:60,Version:6,Mode:"default",Port:42302,DerivationKey:strings.Repeat("ab",32),Users:[]SnapshotUser{}})
+ }))
+ c=c.IsolatedBillingPreview().WithRuntimeWatch()
+ if c.runtimeWatch==nil{t.Fatal("automatic watch dropped runtime samples")}
+ ctx,cancel:=context.WithTimeout(context.Background(),8*time.Second);defer cancel()
+ done:=make(chan error,1)
+ go func(){done<-c.RunLease(ctx,time.Second,func(Snapshot)error{return nil},func()error{return nil})}()
+ select{case <-connected:case <-ctx.Done():t.Fatal("automatic watch did not connect")}
+ header.Store(0)
+ select{case <-disconnected:case <-time.After(3*time.Second):t.Fatal("header 0 did not disable watch")}
+ disabledAt:=snapshots.Load();header.Store(2)
+ deadline:=time.Now().Add(2500*time.Millisecond)
+ for snapshots.Load()<disabledAt+2&&time.Now().Before(deadline){time.Sleep(20*time.Millisecond)}
+ if snapshots.Load()<disabledAt+2{t.Fatal("legacy snapshots did not refresh")}
+ select{case <-connected:t.Fatal("missing header enabled automatic watch");default:}
+ if connections.Load()!=1||active.Load()!=0{t.Fatal("watch worker not singular or stopped",connections.Load(),active.Load())}
+ header.Store(1)
+ select{case <-connected:case <-ctx.Done():t.Fatal("watch did not resume after re-enable")}
+ if connections.Load()!=2||active.Load()!=1{t.Fatal("expected a single reconnected watch")}
+ cancel();<-done
+
+ explicit:=c.WatchPreview()
+ if !explicit.watchDesired(watchUnspecified)||explicit.watchDesired(watchDenied)||!explicit.watchDesired(watchEnabled){t.Fatal("explicit legacy fallback policy")}
+ disabled:=explicit.WithoutWatchPreview()
+ if disabled.watchDesired(watchEnabled)||disabled.watchDesired(watchUnspecified){t.Fatal("explicit local disable overridden")}
+ for _,values:=range [][]string{{"1","1"},{"1","0"},{"true"},{""},{"1, 0"}}{
+  if parseWatchDirective(http.Header{"X-Snell-Watch":values})!=watchDenied{t.Fatal("ambiguous directive accepted")}
+ }
+}

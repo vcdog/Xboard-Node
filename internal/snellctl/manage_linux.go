@@ -5,6 +5,7 @@ package snellctl
 import (
  "encoding/json"
  "errors"
+ "flag"
  "fmt"
  "io"
  "os"
@@ -80,7 +81,9 @@ func initConfig(args []string,forced string)error{
  raw,e:=readRootFile(*token,128);if e!=nil{return errors.New("root-owned 0600 token source required")}
  key:=strings.TrimSpace(string(raw));if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(key){return errors.New("invalid extension scope token")}
  t,e:=stagedFile("token",[]byte(key+"\n"),uid,gid);if e!=nil{return e};defer os.Remove(t)
- c:=snellconfig.Settings{PanelURL:*url,ScopeID:*scope,NodeID:*node,NativeMachineID:*machine,TokenFile:t,StateDir:stateDir,RefreshSeconds:*refresh,SampleMilliseconds:*sample,Watch:*watch,Devices:*devices,NetworkListenIP:*networkIP}
+ var watchSetting *bool
+ f.Visit(func(v *flag.Flag){if v.Name=="watch"{value:=*watch;watchSetting=&value}})
+ c:=snellconfig.Settings{PanelURL:*url,ScopeID:*scope,NodeID:*node,NativeMachineID:*machine,TokenFile:t,StateDir:stateDir,RefreshSeconds:*refresh,SampleMilliseconds:*sample,Watch:watchSetting,Devices:*devices,NetworkListenIP:*networkIP}
  if *shadowPort!=0||*shadowSNI!=""{
   p:=snell.ShadowTLSNetwork{HandshakePort:*shadowPort,SNI:*shadowSNI};if *networkIP==""||p.Validate()!=nil{return errors.New("invalid explicit network ShadowTLS backend")};c.NetworkShadowTLS=&p
  }

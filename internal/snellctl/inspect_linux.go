@@ -29,13 +29,17 @@ type ConfigView struct{
  RefreshSeconds int `json:"refresh_seconds"`
  SampleMilliseconds int `json:"sample_milliseconds"`
  Watch bool `json:"watch"`
+ WatchMode string `json:"watch_mode"`
  Devices bool `json:"devices"`
  UDP bool `json:"udp"`
  PrivateIngress bool `json:"private_ingress_preview"`
 }
 func view(c snellconfig.Settings)ConfigView{
  mode:="node";if c.NativeMachineID>0{mode="machine"}
- return ConfigView{mode,c.PanelURL,c.ScopeID,c.NodeID,c.NativeMachineID,c.StateDir,c.RefreshSeconds,c.SampleMilliseconds,c.Watch,c.Devices,c.EnableUDP,c.Ingress!=nil}
+ watch:=true;watchMode:="auto"
+ if c.Watch!=nil{watch=*c.Watch;if watch{watchMode="enabled"}else{watchMode="disabled"}}
+ return ConfigView{Mode:mode,PanelURL:c.PanelURL,ScopeID:c.ScopeID,NodeID:c.NodeID,MachineID:c.NativeMachineID,StateDir:c.StateDir,
+  RefreshSeconds:c.RefreshSeconds,SampleMilliseconds:c.SampleMilliseconds,Watch:watch,WatchMode:watchMode,Devices:c.Devices,UDP:c.EnableUDP,PrivateIngress:c.Ingress!=nil}
 }
 type NodeView struct{
  ID int64 `json:"node_id"`

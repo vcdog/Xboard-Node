@@ -191,8 +191,8 @@ func nodeText(out io.Writer,n NodeView){
  }
 }
 func configText(out io.Writer,v ConfigView){
- fmt.Fprintf(out,"Mode: %s\nPanel: %s\nScope ID: %d\nNode ID: %d\nMachine ID: %d\nState: %s\nRefresh: %ds  Sample: %dms\nWatch: %t  Devices: %t  UDP: %t  Private ingress: %t\n",
-  v.Mode,v.PanelURL,v.ScopeID,v.NodeID,v.MachineID,v.StateDir,v.RefreshSeconds,v.SampleMilliseconds,v.Watch,v.Devices,v.UDP,v.PrivateIngress)
+	fmt.Fprintf(out,"Mode: %s\nPanel: %s\nScope ID: %d\nNode ID: %d\nMachine ID: %d\nState: %s\nRefresh: %ds  Sample: %dms\nWatch: %s  Devices: %t  UDP: %t  Private ingress: %t\n",
+		v.Mode,v.PanelURL,v.ScopeID,v.NodeID,v.MachineID,v.StateDir,v.RefreshSeconds,v.SampleMilliseconds,v.WatchMode,v.Devices,v.UDP,v.PrivateIngress)
 }
 func localText(out io.Writer,l LocalView){
  configText(out,l.Config)

@@ -29,7 +29,7 @@ type Settings struct {
  StateDir string `json:"state_dir"`
  RefreshSeconds int `json:"refresh_seconds,omitempty"`
  SampleMilliseconds int `json:"sample_milliseconds,omitempty"`
- Watch bool `json:"watch,omitempty"`
+ Watch *bool `json:"watch,omitempty"`
  Devices bool `json:"devices,omitempty"`
  EnableUDP bool `json:"enable_udp,omitempty"`
  Ingress *snell.IngressConfig `json:"ingress_preview,omitempty"`
@@ -109,6 +109,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
  if machine{
   client,e:=snell.NewMachineControlClientWithRoots(c.PanelURL,strings.TrimSpace(string(token)),c.ScopeID,roots)
   if e!=nil{return c,nil,errors.New("invalid panel HTTPS or scoped credential configuration")}
+  if c.Watch!=nil&&!*c.Watch{client=client.WithoutWatchPreview()}
   if c.ShadowLab!=nil{client,e=client.WithShadowTLSLab(*c.ShadowLab);if e!=nil{return c,nil,e}}
   if c.NetworkListenIP!=""{client,e=client.WithNetworkListenIP(c.NetworkListenIP);if e!=nil{return c,nil,e}}
   if c.NetworkShadowTLS!=nil{client,e=client.WithNetworkShadowTLS(*c.NetworkShadowTLS);if e!=nil{return c,nil,e}}
@@ -119,7 +120,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
  client=client.IsolatedBillingPreview()
  if c.Ingress!=nil{client=client.IngressPreview(c.Ingress.ListenIP)}
  if c.Devices{client=client.NativeCompatibleDevicesPreview()}
- if c.Watch{client=client.WatchPreview()}
+ if c.Watch!=nil{if *c.Watch{client=client.WatchPreview()}else{client=client.WithoutWatchPreview()}}
  if c.ShadowLab!=nil{client,e=client.WithShadowTLSLab(*c.ShadowLab);if e!=nil{return c,nil,e}}
  if c.NetworkListenIP!=""{client,e=client.WithNetworkListenIP(c.NetworkListenIP);if e!=nil{return c,nil,e}}
   if c.NetworkShadowTLS!=nil{client,e=client.WithNetworkShadowTLS(*c.NetworkShadowTLS);if e!=nil{return c,nil,e}}

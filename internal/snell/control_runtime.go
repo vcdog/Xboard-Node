@@ -79,7 +79,7 @@ func(c *ControlClient) runtimeSample(users int,m RuntimeMetrics)(RuntimeSample,e
 // Explicit opt-in for compatible billing runners. The original watch API
 // remains read-only for old clients and strict accounting profiles.
 func(c *ControlClient) WithRuntimeWatch()*ControlClient{
- if !c.watch||!c.billing||!c.isolate||c.resetDrain||c.quotaReservation{return c}
+ if c.watch==watchDisabled||!c.billing||!c.isolate||c.resetDrain||c.quotaReservation{return c}
  if c.runtimeWatch!=nil{return c}
  next:=*c;next.runtimeWatch=make(chan RuntimeSample);return &next
 }

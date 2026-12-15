@@ -30,7 +30,7 @@ type ControlClient struct {
  resetDrain bool
  quotaReservation bool
  quotaInstance string // bound to fsynced accounting generation
- watch bool // explicit advisory WSS invalidation preview
+ watch watchPreference // advisory WSS invalidation policy
  runtimeWatch chan RuntimeSample // ephemeral, unbuffered, never persisted
  devices bool // native-compatible device observations
  ingressIP string // explicit restricted private single-node preview
@@ -72,6 +72,7 @@ type Snapshot struct {
  DrainTargets *[]DrainTarget `json:"drain_targets,omitempty"`
  QuotaInstance string `json:"quota_instance,omitempty"`
  Deadline time.Time `json:"-"`
+ watchDirective watchDirective
 }
 
 func NewControlClient(origin,token string,scopeID,nodeID int64)(*ControlClient,error){
@@ -114,27 +115,32 @@ func(c *ControlClient) IsQuotaReservationPreview()bool{return c.quotaReservation
 func randomID()(string,error){var b [16]byte;_,e:=rand.Read(b[:]);return hex.EncodeToString(b[:]),e}
 
 func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
- data,e:=json.Marshal(body);if e!=nil{return errors.New("snell: encode control request")}
- if len(data)>524288{return errors.New("snell: control request too large")}
+ _,e:=c.postResponse(ctx,path,body,out)
+ return e
+}
+
+func(c *ControlClient) postResponse(ctx context.Context,path string,body,out any)(http.Header,error){
+ data,e:=json.Marshal(body);if e!=nil{return nil,errors.New("snell: encode control request")}
+ if len(data)>524288{return nil,errors.New("snell: control request too large")}
  req,e:=http.NewRequestWithContext(ctx,http.MethodPost,c.origin+"/api/v2/server/snell/native/"+path,bytes.NewReader(data))
- if e!=nil{return errors.New("snell: invalid control request")}
+ if e!=nil{return nil,errors.New("snell: invalid control request")}
  req.Header.Set("Authorization","Bearer "+c.token)
  req.Header.Set("Content-Type","application/json")
  req.Header.Set("Accept","application/json")
  res,e:=c.http.Do(req)
- if e!=nil{return errors.New("snell: control request failed")}
+ if e!=nil{return nil,errors.New("snell: control request failed")}
  defer res.Body.Close()
  if res.StatusCode!=http.StatusOK{
-  switch res.StatusCode{case 401,403,404,409:return ErrControlDenied}
-  return errors.New("snell: control rejected request")
+  switch res.StatusCode{case 401,403,404,409:return nil,ErrControlDenied}
+  return nil,errors.New("snell: control rejected request")
  }
  raw,e:=io.ReadAll(io.LimitReader(res.Body,1048577))
- if e!=nil||len(raw)>1048576{return errors.New("snell: control response too large or unreadable")}
+ if e!=nil||len(raw)>1048576{return nil,errors.New("snell: control response too large or unreadable")}
  d:=json.NewDecoder(bytes.NewReader(raw));d.DisallowUnknownFields()
- if e=d.Decode(out);e!=nil{return errors.New("snell: invalid control response")}
+ if e=d.Decode(out);e!=nil{return nil,errors.New("snell: invalid control response")}
  var extra any
- if d.Decode(&extra)!=io.EOF{return errors.New("snell: trailing control response")}
- return nil
+ if d.Decode(&extra)!=io.EOF{return nil,errors.New("snell: trailing control response")}
+ return res.Header.Clone(),nil
 }
 
 func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
@@ -143,7 +149,7 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
  start:=time.Now()
  nonce,e:=randomID();if e!=nil{return Snapshot{},e}
  var s Snapshot
- if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`;ResetDrain bool `json:"reset_drain,omitempty"`;QuotaReservation bool `json:"quota_reservation,omitempty"`;QuotaInstance string `json:"quota_instance,omitempty"`;IngressIP string `json:"ingress_ip,omitempty"`;ShadowLab *ShadowTLSLab `json:"shadowtls_lab,omitempty"`;NetworkContract int `json:"network_contract,omitempty"`;NetworkShadow *ShadowTLSNetwork `json:"network_shadowtls,omitempty"`}{c.nodeID,nonce,c.billing,c.resetDrain,c.quotaReservation,c.quotaInstance,c.ingressIP,c.shadowLab,c.NetworkContract(),c.networkShadow},&s);e!=nil{return Snapshot{},e}
+ headers,e:=c.postResponse(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`;ResetDrain bool `json:"reset_drain,omitempty"`;QuotaReservation bool `json:"quota_reservation,omitempty"`;QuotaInstance string `json:"quota_instance,omitempty"`;IngressIP string `json:"ingress_ip,omitempty"`;ShadowLab *ShadowTLSLab `json:"shadowtls_lab,omitempty"`;NetworkContract int `json:"network_contract,omitempty"`;NetworkShadow *ShadowTLSNetwork `json:"network_shadowtls,omitempty"`}{c.nodeID,nonce,c.billing,c.resetDrain,c.quotaReservation,c.quotaInstance,c.ingressIP,c.shadowLab,c.NetworkContract(),c.networkShadow},&s);if e!=nil{return Snapshot{},e}
  if s.ScopeID!=c.scopeID||s.NodeID!=c.nodeID||s.Nonce!=nonce||s.LeaseSeconds<1||s.LeaseSeconds>60||s.Users==nil||len(s.Users)>MaxPSKPreviewUsers||
   s.Port<1024||s.Port>65535||!derivationKeyPattern.MatchString(s.DerivationKey)||(s.Version!=4&&s.Version!=5&&s.Version!=6)||
   (s.Mode!="default"&&s.Mode!="unshaped")||(s.Version!=6&&s.Mode!="default")||!validManagedObfs(s.Version,s.Obfs)||
@@ -167,6 +173,7 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
  // Relative monotonic deadline from request START, not receive time.
  s.Deadline=start.Add(time.Duration(s.LeaseSeconds)*time.Second)
  if !time.Now().Before(s.Deadline){return Snapshot{},errors.New("snell: expired snapshot")}
+ s.watchDirective=parseWatchDirective(headers)
  return s,nil
 }
 
@@ -180,14 +187,16 @@ func(c *ControlClient) RunLease(ctx context.Context,interval time.Duration,apply
 // Local hints (e.g. a rejected drain revision) have exactly the same
 // bounded authority as WSS hints: request a fresh authenticated snapshot.
 func(c *ControlClient) RunLeaseWithHints(ctx context.Context,interval time.Duration,apply func(Snapshot)error,revoke func()error,hints <-chan struct{}) error{
- if interval<=0||interval>15*time.Second||apply==nil||revoke==nil||(c.watch&&(!c.billing||interval<time.Second)){return errors.New("snell: invalid refresh policy")}
+ if interval<=0||interval>15*time.Second||apply==nil||revoke==nil||(c.watch==watchExplicit&&(!c.billing||interval<time.Second)){return errors.New("snell: invalid refresh policy")}
  if err:=revoke();err!=nil{return err}
  var wake chan struct{}
- if c.watch{
-  watchCtx,stop:=context.WithCancel(ctx)
-  wake=make(chan struct{},1);done:=make(chan struct{})
-  go func(){defer close(done);c.runWatch(watchCtx,wake)}()
-  defer func(){stop();<-done}()
+ var watchChanges chan bool
+ watchManaged:=c.watch==watchExplicit||c.watch==watchAutomatic&&c.billing&&interval>=time.Second
+ if watchManaged{
+  watchCtx,stopWatch:=context.WithCancel(ctx)
+  wake=make(chan struct{},1);watchChanges=make(chan bool,1);done:=make(chan struct{})
+  go func(){defer close(done);c.runWatchSupervisor(watchCtx,wake,watchChanges)}()
+  defer func(){stopWatch();<-done}()
  }
  var deadline time.Time
  active:=false
@@ -200,8 +209,12 @@ func(c *ControlClient) RunLeaseWithHints(ctx context.Context,interval time.Durat
   s,e:=c.Fetch(reqCtx);cancel()
   // Explicit authoritative rejection revokes immediately; a transport
   // failure still obeys the existing monotonic lease expiration.
-  if active&&errors.Is(e,ErrControlDenied){if err:=revoke();err!=nil{return err};active=false}
+  if errors.Is(e,ErrControlDenied){
+   setWatchDesired(watchChanges,false)
+   if active{if err:=revoke();err!=nil{return err};active=false}
+  }
   if e==nil&&ctx.Err()==nil{
+   setWatchDesired(watchChanges,c.watchDesired(s.watchDirective))
    // Never publish a late result. Revoke the previous ACL first if
    // its lease elapsed during fetch.
    if active&&!time.Now().Before(deadline){if e=revoke();e!=nil{return e};active=false}

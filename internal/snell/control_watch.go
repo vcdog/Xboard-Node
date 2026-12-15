@@ -14,13 +14,78 @@ import (
  "github.com/gorilla/websocket"
 )
 
+type watchPreference uint8
+const(
+ watchAutomatic watchPreference=iota
+ watchExplicit
+ watchDisabled
+)
+type watchDirective uint8
+const(
+ watchUnspecified watchDirective=iota
+ watchEnabled
+ watchDenied
+)
+
+func parseWatchDirective(headers http.Header)watchDirective{
+ values:=headers.Values("X-Snell-Watch")
+ if len(values)==0{return watchUnspecified}
+ if len(values)==1&&values[0]=="1"{return watchEnabled}
+ return watchDenied
+}
+
 // WatchPreview is an optional invalidation hint channel. It cannot publish
 // users, extend a lease, grant quota, or replace the authoritative HTTPS
 // snapshot. Existing observational and billing clients remain unchanged.
 func(c *ControlClient)WatchPreview()*ControlClient{
- next:=*c;next.watch=true;return &next
+ next:=*c;next.watch=watchExplicit;return &next
+}
+// WithoutWatchPreview is an explicit local opt-out. A panel response cannot
+// override it, including for Machine-generated child configurations.
+func(c *ControlClient)WithoutWatchPreview()*ControlClient{
+ next:=*c;next.watch=watchDisabled;next.runtimeWatch=nil;return &next
+}
+func(c *ControlClient)watchDesired(d watchDirective)bool{
+ if c.watch==watchDisabled{return false}
+ if d==watchEnabled{return true}
+ if d==watchDenied{return false}
+ return c.watch==watchExplicit
 }
 func notifyWatch(wake chan<- struct{}){select{case wake<-struct{}{}:default:}}
+
+func setWatchDesired(ch chan bool,enabled bool){
+ if ch==nil{return}
+ select{case ch<-enabled:return;default:}
+ select{case <-ch:default:}
+ select{case ch<-enabled:default:}
+}
+
+// Keep policy changes off the lease refresh path. There is never more than
+// one reconnect loop, and a stuck cancellation disables further watch starts.
+func(c *ControlClient)runWatchSupervisor(ctx context.Context,wake chan<- struct{},changes <-chan bool){
+ var enabled bool
+ var stop context.CancelFunc
+ var done chan struct{}
+ start:=func(){
+  if done!=nil{return}
+  watchCtx,cancel:=context.WithCancel(ctx);stop=cancel;done=make(chan struct{})
+  go func(finished chan struct{}){defer close(finished);c.runWatch(watchCtx,wake)}(done)
+ }
+ stopCurrent:=func()bool{
+  if done==nil{return true}
+  stop()
+  timer:=time.NewTimer(6*time.Second);defer timer.Stop()
+  select{case <-done:stop=nil;done=nil;return true;case <-timer.C:return false}
+ }
+ for{
+  if enabled{start()}
+  select{
+  case <-ctx.Done():stopCurrent();return
+  case enabled=<-changes:
+   if !enabled&&!stopCurrent(){return}
+  }
+ }
+}
 
 func(c *ControlClient)runWatch(ctx context.Context,wake chan<- struct{}){
  for ctx.Err()==nil{
@@ -42,8 +107,13 @@ func(c *ControlClient)watchOnce(ctx context.Context,wake chan<- struct{})(ready 
 }
 func(c *ControlClient)watchOnceMode(ctx context.Context,wake chan<- struct{},runtime bool)(ready bool){
  transport,ok:=c.http.Transport.(*http.Transport)
- if !ok||transport.TLSClientConfig==nil||transport.TLSClientConfig.InsecureSkipVerify{return false}
- cfg:=transport.TLSClientConfig.Clone();cfg.MinVersion=tls.VersionTLS12
+ if !ok{return false}
+ // Clone the transport after net/http initializes its protocol defaults.
+ // Gorilla sends HTTP/1.1 Upgrade even when the HTTPS client negotiated h2.
+ cfg:=transport.Clone().TLSClientConfig
+ if cfg==nil||cfg.InsecureSkipVerify{return false}
+ cfg.MinVersion=tls.VersionTLS12
+ cfg.NextProtos=[]string{"http/1.1"}
  u,e:=url.Parse(c.origin);if e!=nil||u.Scheme!="https"{return false}
  u.Scheme="wss";u.Path="/api/v2/server/snell/native/watch"
  q:=url.Values{"node_id":[]string{strconv.FormatInt(c.nodeID,10)}}
