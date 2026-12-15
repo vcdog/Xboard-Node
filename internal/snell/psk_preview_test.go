@@ -46,3 +46,17 @@ func TestIndependentPSKPreviewConfig(t *testing.T) {
 		if _,e:=BuildPSKPreview(c,invalid);e==nil{t.Fatal("invalid snapshot accepted")}
 	}
 }
+
+func TestManagedV45ObfsProjection(t *testing.T) {
+  const testKey = "1111111111111111111111111111111111111111111111111111111111111111"
+  users := []User{{ID: 1, UUID: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}}
+  for _, v := range []int{4,5} {
+    for _, obfs := range []string{"","http"} {
+      got, err := BuildPSKPreview(PSKConfig{NodeID: 1, Port: 43311, Version: v, DerivationKey: testKey, Obfs: obfs}, users)
+      if err != nil || got.Version != v || got.Obfs != obfs || got.Mode != "" || len(got.Users) != 1 { t.Fatalf("v%d %q: incorrect projection: %v",v,obfs,err) }
+    }
+  }
+  for _, tc := range []struct{v int; obfs string}{{6,"http"},{4,"tls"},{5,"none"}} {
+    if _,err := BuildPSKPreview(PSKConfig{NodeID:1,Port:43311,Version:tc.v,DerivationKey:testKey,Obfs:tc.obfs},users);err==nil {t.Fatalf("v%d %q: unexpected acceptance",tc.v,tc.obfs)}
+  }
+}

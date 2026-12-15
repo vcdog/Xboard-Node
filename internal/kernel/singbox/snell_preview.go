@@ -36,7 +36,9 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 			return snellcfg.PSKInbound{},errors.New("snell: invalid restricted private ingress")
 		}
 	}
+	if n.SnellPreview.Obfs!=""&&n.SnellPreview.EnableUDP {return snellcfg.PSKInbound{},errors.New("snell: managed HTTP obfs is TCP-only")}
 	if p:=n.SnellPreview.ShadowTLS;p!=nil{
+		if n.Version==4||n.SnellPreview.Obfs!="" {return snellcfg.PSKInbound{},errors.New("snell: incompatible ShadowTLS transport")}
 		c:=snellcfg.ShadowTLSConfig{Password:p.Password,HandshakePort:p.HandshakePort,TargetPort:p.TargetPort,Network:p.Network,SNI:p.SNI}
 		if c.ValidateNode(n.ServerPort,n.SnellPreview.DerivationKey)!=nil||n.SnellPreview.Ingress!=nil||n.SnellPreview.EnableUDP||
 			n.SnellPreview.QuotaReservation||p.Network!=n.SnellPreview.NetworkMode||(!p.Network&&n.ListenIP!="127.0.0.1"){return snellcfg.PSKInbound{},errors.New("snell: invalid restricted ShadowTLS preview")}
@@ -45,7 +47,7 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 	for i,u := range users { list[i] = snellcfg.User{ID:int64(u.ID), UUID:u.UUID} }
 	in,err:=snellcfg.BuildPSKPreview(snellcfg.PSKConfig{
 		NodeID:n.SnellPreview.NodeID, Port:n.ServerPort, Version:n.Version,
-		DerivationKey:n.SnellPreview.DerivationKey, Mode:n.SnellPreview.Mode,
+		DerivationKey:n.SnellPreview.DerivationKey, Mode:n.SnellPreview.Mode, Obfs:n.SnellPreview.Obfs,
 	}, list)
 	if err!=nil{return snellcfg.PSKInbound{},err}
 	if n.SnellPreview.NetworkMode{in.Listen=n.ListenIP}

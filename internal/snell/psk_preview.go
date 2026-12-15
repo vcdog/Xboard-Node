@@ -36,6 +36,7 @@ type PSKConfig struct {
 	Version int
 	DerivationKey string
 	Mode string
+	Obfs string
 }
 
 type PSKInboundUser struct {
@@ -52,18 +53,23 @@ type PSKInbound struct {
 	MultiUserAuthentication string `json:"multi_user_authentication"`
 	RequireUsers bool `json:"require_users"`
 	Mode string `json:"mode,omitempty"`
+	Obfs string `json:"obfs,omitempty"`
 	Users []PSKInboundUser `json:"users"`
 	ShadowTLS *ShadowTLSWire `json:"shadowtls_preview,omitempty"`
+}
+
+func validManagedObfs(version int, obfs string) bool {
+	return obfs == "" || obfs == "http" && (version == 4 || version == 5)
 }
 
 // BuildPSKPreview accepts only an already authorized local/test snapshot.
 // No network access, entitlement polling, or billing occurs here.
 func BuildPSKPreview(c PSKConfig,users []User)(PSKInbound,error) {
 	if c.NodeID <= 0 || c.Port < 1 || c.Port > 65535 || !derivationKeyPattern.MatchString(c.DerivationKey) ||
-		(c.Version != 5 && c.Version != 6) || len(users) == 0 || len(users)>MaxPSKPreviewUsers {
+		(c.Version != 4 && c.Version != 5 && c.Version != 6) || !validManagedObfs(c.Version,c.Obfs) || len(users) == 0 || len(users)>MaxPSKPreviewUsers {
 		return PSKInbound{},errors.New("snell: invalid or empty PSK preview configuration")
 	}
-	if c.Version == 5 {
+	if c.Version != 6 {
 		if c.Mode != "" && c.Mode != "default" { return PSKInbound{},errors.New("snell: mode only supported for v6") }
 		c.Mode = ""
 	} else {
@@ -75,7 +81,7 @@ func BuildPSKPreview(c PSKConfig,users []User)(PSKInbound,error) {
 	out:=PSKInbound{
 		Type:"snell",Tag:"snell-"+strconv.FormatInt(c.NodeID,10),
 		Listen:"127.0.0.1",ListenPort:c.Port,Version:c.Version,
-		MultiUserAuthentication:"psk",RequireUsers:true,Mode:c.Mode,
+		MultiUserAuthentication:"psk",RequireUsers:true,Mode:c.Mode,Obfs:c.Obfs,
 		Users:make([]PSKInboundUser,0,len(ordered)),
 	}
 	ids:=map[int64]bool{}

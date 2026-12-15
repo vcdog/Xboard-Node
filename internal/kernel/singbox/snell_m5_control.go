@@ -103,7 +103,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
  apply:=func(snapshot snellcfg.Snapshot)error{
   if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired")}
   next:=&model.NodeSpec{Protocol:"snell",ListenIP:"127.0.0.1",ServerPort:snapshot.Port,Version:snapshot.Version,
-   SnellPreview:&model.SnellPreviewSpec{NodeID:snapshot.NodeID,DerivationKey:snapshot.DerivationKey,Mode:snapshot.Mode,EnableUDP:udp,QuotaReservation:client.IsQuotaReservationPreview()}}
+   SnellPreview:&model.SnellPreviewSpec{NodeID:snapshot.NodeID,DerivationKey:snapshot.DerivationKey,Mode:snapshot.Mode,Obfs:snapshot.Obfs,EnableUDP:udp,QuotaReservation:client.IsQuotaReservationPreview()}}
   if ingress!=nil{
    next.ListenIP=ingress.ListenIP
    next.SnellPreview.Ingress=&model.SnellIngressPreviewSpec{ListenIP:ingress.ListenIP,SourceIP:ingress.SourceIP,TargetPort:ingress.TargetPort}

@@ -58,6 +58,7 @@ type Snapshot struct {
  LeaseSeconds int `json:"lease_seconds"`
  Version int `json:"version"`
  Mode string `json:"mode"`
+ Obfs string `json:"obfs,omitempty"`
  Port int `json:"port"`
  IngressIP string `json:"ingress_ip,omitempty"`
  NetworkContract int `json:"network_contract,omitempty"`
@@ -144,8 +145,9 @@ func(c *ControlClient) Fetch(ctx context.Context)(Snapshot,error){
  var s Snapshot
  if e=c.post(ctx,"snapshot",struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing,omitempty"`;ResetDrain bool `json:"reset_drain,omitempty"`;QuotaReservation bool `json:"quota_reservation,omitempty"`;QuotaInstance string `json:"quota_instance,omitempty"`;IngressIP string `json:"ingress_ip,omitempty"`;ShadowLab *ShadowTLSLab `json:"shadowtls_lab,omitempty"`;NetworkContract int `json:"network_contract,omitempty"`;NetworkShadow *ShadowTLSNetwork `json:"network_shadowtls,omitempty"`}{c.nodeID,nonce,c.billing,c.resetDrain,c.quotaReservation,c.quotaInstance,c.ingressIP,c.shadowLab,c.NetworkContract(),c.networkShadow},&s);e!=nil{return Snapshot{},e}
  if s.ScopeID!=c.scopeID||s.NodeID!=c.nodeID||s.Nonce!=nonce||s.LeaseSeconds<1||s.LeaseSeconds>60||s.Users==nil||len(s.Users)>MaxPSKPreviewUsers||
-  s.Port<1024||s.Port>65535||!derivationKeyPattern.MatchString(s.DerivationKey)||(s.Version!=5&&s.Version!=6)||
-  (s.Mode!="default"&&s.Mode!="unshaped")||(s.Version==5&&s.Mode!="default"){
+  s.Port<1024||s.Port>65535||!derivationKeyPattern.MatchString(s.DerivationKey)||(s.Version!=4&&s.Version!=5&&s.Version!=6)||
+  (s.Mode!="default"&&s.Mode!="unshaped")||(s.Version!=6&&s.Mode!="default")||!validManagedObfs(s.Version,s.Obfs)||
+  (s.ShadowTLS!=nil&&(s.Version==4||s.Obfs!="")){
   return Snapshot{},errors.New("snell: invalid scope, nonce or snapshot fields")
  }
  if s.IngressIP!=c.ingressIP{return Snapshot{},errors.New("snell: ingress approval mismatch")}

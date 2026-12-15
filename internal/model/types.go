@@ -55,6 +55,7 @@ type SnellPreviewSpec struct {
 	ServerPSK string
 	DerivationKey string `json:"-"`
 	Mode string
+	Obfs string `json:"-"`
 	EnableUDP bool `json:"-"` // explicit local M4 test gate
 	NetworkMode bool `json:"-"` // explicit local configuration and negotiated panel contract
 	QuotaReservation bool `json:"-"` // local M5.3 isolated preview only
