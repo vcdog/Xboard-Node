@@ -72,7 +72,7 @@ func(c *ControlClient) runtimeSample(users int,m RuntimeMetrics)(RuntimeSample,e
   !m.KernelStatus&&(users!=0||m.ActiveConnections!=0||m.TotalUsers!=0){
   return RuntimeSample{},errors.New("snell: invalid native runtime metrics")
  }
- if p:=m.AppliedTransport;p!=nil&&(!m.KernelStatus||c.shadowLab==nil||p.Generation<0||(p.Mode!="snell"&&p.Mode!="shadowtls-v3")||p.Mode=="shadowtls-v3"&&p.Generation==0){return RuntimeSample{},errors.New("snell: invalid applied transport")}
+ if p:=m.AppliedTransport;p!=nil&&(!m.KernelStatus||c.TransportContract()==0||p.Generation<0||(p.Mode!="snell"&&p.Mode!="shadowtls-v3")||p.Mode=="shadowtls-v3"&&p.Generation==0){return RuntimeSample{},errors.New("snell: invalid applied transport")}
  if p:=m.AppliedTransport;p!=nil&&p.Outer!=nil&&(p.Mode!="shadowtls-v3"||!p.Outer.Valid()){return RuntimeSample{},errors.New("snell: invalid outer transport metrics")}
  return RuntimeSample{c.nodeID,users,m.ActiveConnections,2,m},nil
 }
