@@ -66,7 +66,19 @@ func TestSnellPreviewManagedNetworkShadowTLSListener(t *testing.T){
  for _,addr:=range addrs{
   ip,_,e:=net.ParseCIDR(addr.String());if e!=nil||ip.To4()==nil||ip.IsLoopback()||!ip.IsGlobalUnicast(){continue}
   c,e:=net.DialTimeout("tcp4",net.JoinHostPort(ip.String(),strconv.Itoa(port)),3*time.Second);if e!=nil{t.Fatal("real non-loopback ShadowTLS listener failed",e)}
-  c.Close();return
+  defer c.Close()
+  // A TCP connect alone can succeed even when the ingress rejects every
+  // non-loopback source before starting the outer handshake.
+  deadline:=time.Now().Add(2*time.Second)
+  inbound,found:=s.box.Inbound().Get("snell-72")
+  if !found{t.Fatal("managed inbound missing")}
+  stats:=inbound.(interface{ShadowTLSRuntimeMetrics()(uint64,uint64,uint64,uint64,uint64,uint64,uint64,bool)})
+  for time.Now().Before(deadline){
+   _,_,accepted,_,_,_,rejected,ok:=stats.ShadowTLSRuntimeMetrics()
+   if ok&&accepted==1&&rejected==0{return}
+   time.Sleep(20*time.Millisecond)
+  }
+  t.Fatal("remote source did not enter the managed ShadowTLS handshake")
  }
  t.Fatal("no non-loopback IPv4 on runner")
 }
