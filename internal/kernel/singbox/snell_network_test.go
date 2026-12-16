@@ -33,6 +33,23 @@ func TestSnellPreviewManagedNetworkListener(t *testing.T){
  t.Fatal("no non-loopback IPv4 on runner")
 }
 
+func TestSnellRemoteShadowTLSWire(t *testing.T){
+ p:=&model.SnellShadowTLSPreviewSpec{Password:strings.Repeat("cd",32),HandshakePort:443,Network:true,SNI:"tls.example.com"}
+ n:=&model.NodeSpec{Protocol:"snell",ListenIP:"0.0.0.0",ServerPort:41681,Version:6,SnellPreview:&model.SnellPreviewSpec{
+  NodeID:72,DerivationKey:strings.Repeat("ab",32),Mode:"default",NetworkMode:true,ShadowTLS:p}}
+ users:=[]model.UserSpec{{ID:1,UUID:"aaaaaaaa-1111-2222-3333-444444444444"}}
+ for _,version:=range []int{5,6}{
+  n.Version=version
+  in,err:=snellPreviewConfig(n,users)
+  if err!=nil||in.ShadowTLS==nil||in.ShadowTLS.HandshakeServer!=p.SNI||in.ShadowTLS.HandshakePort!=443{t.Fatal("remote target missing",err)}
+ }
+ p.HandshakePort=8443
+ in,err:=snellPreviewConfig(n,users)
+ if err!=nil||in.ShadowTLS.HandshakeServer!=""{t.Fatal("local backend redirected",err)}
+ n.Version=4
+ if _,err=snellPreviewConfig(n,users);err==nil{t.Fatal("V4 accepted")}
+}
+
 func TestSnellPreviewManagedNetworkShadowTLSListener(t *testing.T){
  probe,e:=net.Listen("tcp4","0.0.0.0:0");if e!=nil{t.Fatal(e)}
  port:=probe.Addr().(*net.TCPAddr).Port;probe.Close()

@@ -63,7 +63,7 @@ func initConfig(args []string,forced string)error{
  f:=flags("config init");mode:=f.String("mode",forced,"");url:=f.String("panel-url","","");scope:=f.Int64("scope-id",0,"")
  node:=f.Int64("node-id",0,"");machine:=f.Int64("machine-id",0,"");token:=f.String("token-file","","");ca:=f.String("ca-file","","")
  refresh:=f.Int("refresh-seconds",0,"");sample:=f.Int("sample-milliseconds",0,"")
- watch:=f.Bool("watch",false,"");devices:=f.Bool("devices",false,"");networkIP:=f.String("network-listen-ip","","explicit IPv4 listener; normal Machine mode");shadowPort:=f.Int("shadowtls-handshake-port",0,"operator-owned localhost TLS port");shadowSNI:=f.String("shadowtls-sni","","TLS backend certificate name")
+ watch:=f.Bool("watch",false,"");devices:=f.Bool("devices",false,"");networkIP:=f.String("network-listen-ip","","explicit IPv4 listener; normal Machine mode");shadowPort:=f.Int("shadowtls-handshake-port",0,"443 for the pinned remote SNI, 1024-65535 for localhost TLS");shadowSNI:=f.String("shadowtls-sni","","TLS backend certificate name")
  if badArgs(f,args)||(*mode!="node"&&*mode!="machine")||forced!=""&&forced!=*mode||*scope<=0||
   (*mode=="node"&&(*node<=0||*machine!=0))||(*mode=="machine"&&(*machine<=0||*node!=0))||*token==""{
   return fmt.Errorf("%w: invalid binding arguments; see --help",errUsage)

@@ -56,3 +56,20 @@ func TestNetworkShadowTLSContract(t *testing.T){
  }{v:=s;o:=*s.ShadowTLS;v.ShadowTLS=&o;mut(&v);if w.validateTransport(v)==nil{t.Fatal("unsafe transport accepted")}}
  s.ShadowTLS=nil;if w.validateTransport(s)!=nil||w.validateNetwork(s)!=nil{t.Fatal("plain and wrapped nodes must coexist")}
 }
+
+func TestRemoteShadowTLSRequiresExactNodePolicy(t *testing.T) {
+ c:=&ControlClient{nodeID:1,billing:true,isolate:true}
+ n,err:=c.WithNetworkListenIP("0.0.0.0");if err!=nil{t.Fatal(err)}
+ p:=ShadowTLSNetwork{HandshakePort:443,SNI:"tls.example.com"}
+ w,err:=n.WithNetworkShadowTLS(p);if err!=nil{t.Fatal(err)}
+ gen:=int64(1)
+ s:=Snapshot{NetworkContract:1,TransportContract:2,TransportGeneration:&gen,Port:41681,DerivationKey:strings.Repeat("a",64),
+  ShadowTLS:&ShadowTLSOffer{Password:strings.Repeat("b",64),HandshakePort:443,Network:true,SNI:p.SNI}}
+ if w.validateTransport(s)!=nil||n.validateTransport(s)==nil{t.Fatal("remote opt-in mismatch")}
+ s.ShadowTLS.SNI="elsewhere.example.com"
+ if w.validateTransport(s)==nil{t.Fatal("unapproved remote accepted")}
+ for _,v:=range []ShadowTLSNetwork{{80,p.SNI},{444,p.SNI},{443,"127.0.0.1"},{443,"1.2"},{443,"localhost"}}{
+  if v.Validate()==nil{t.Fatal("invalid target accepted")}
+ }
+ if (ShadowTLSLab{443,1234}).Validate()==nil{t.Fatal("remote in lab")}
+}

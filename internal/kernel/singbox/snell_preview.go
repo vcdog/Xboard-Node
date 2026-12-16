@@ -52,7 +52,10 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 	if err!=nil{return snellcfg.PSKInbound{},err}
 	if n.SnellPreview.NetworkMode{in.Listen=n.ListenIP}
 	if n.SnellPreview.Ingress!=nil{in.Listen=n.SnellPreview.Ingress.ListenIP}
-	if p:=n.SnellPreview.ShadowTLS;p!=nil{in.ShadowTLS=&snellcfg.ShadowTLSWire{Password:p.Password,HandshakePort:p.HandshakePort,NetworkMode:p.Network}}
+	if p:=n.SnellPreview.ShadowTLS;p!=nil{
+		in.ShadowTLS=&snellcfg.ShadowTLSWire{Password:p.Password,HandshakePort:p.HandshakePort,NetworkMode:p.Network}
+		if p.Network && p.HandshakePort==443 {in.ShadowTLS.HandshakeServer=p.SNI}
+	}
 	// Preserve real UID/UUID for independent PSK derivation, but use a
 	// distinct internal authenticated name per grant counter slot.
 	aliases:=map[string]string{}

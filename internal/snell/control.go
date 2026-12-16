@@ -35,7 +35,7 @@ type ControlClient struct {
  devices bool // native-compatible device observations
  ingressIP string // explicit restricted private single-node preview
  networkListenIP string // local operator consent; never supplied by panel
- networkShadow *ShadowTLSNetwork // fixed operator-owned TLS backend
+ networkShadow *ShadowTLSNetwork // fixed operator-selected TLS backend
  shadowLab *ShadowTLSLab // explicit local fixture ports
  runtimeObserver func(RuntimeObservation) // optional, diagnostic only
 }
