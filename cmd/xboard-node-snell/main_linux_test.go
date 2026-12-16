@@ -122,7 +122,14 @@ func TestM6ExecutableWireAndSettlement(t *testing.T){
  deadline:=time.Now().Add(2*time.Second)
  for{
   obs,e:=snellconfig.ReadObservation(c.StateDir,1,11,time.Now())
-  if e==nil&&obs.Listener&&obs.Users==1&&obs.Port==port&&obs.PID==cmd.Process.Pid{break}
+  if e==nil&&obs.Listener&&obs.Users==1&&obs.Port==port&&obs.PID==cmd.Process.Pid{
+   if obs.Obfs!="none"{t.Fatal("plain V6 observation missing explicit obfs state")}
+   raw,err:=os.ReadFile(filepath.Join(c.StateDir,snellconfig.ObservationFile));if err!=nil{t.Fatal(err)}
+   for _,secret:=range []string{psk,key,uuid,strings.Repeat("a",64)}{
+    if bytes.Contains(raw,[]byte(secret)){t.Fatal("private material in runtime status")}
+   }
+   break
+  }
   if time.Now().After(deadline){t.Fatal("applied runtime observation",obs,e)}
   time.Sleep(10*time.Millisecond)
  }

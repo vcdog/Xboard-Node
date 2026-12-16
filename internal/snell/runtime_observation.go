@@ -7,6 +7,8 @@ type RuntimeObservation struct {
  NodeID int64 `json:"node_id"`
  Version int `json:"version"`
  Mode string `json:"mode"`
+ // Older observations omit obfs. Only an explicit "none" confirms plain Snell.
+ Obfs string `json:"obfs,omitempty"`
  ListenIP string `json:"listen_ip"`
  Port int `json:"port"`
  Users int `json:"authorized_users"`

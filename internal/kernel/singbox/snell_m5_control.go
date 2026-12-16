@@ -95,8 +95,9 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   }
   ip:="127.0.0.1";if ingress!=nil{ip=ingress.ListenIP};if client.NetworkListenIP()!=""{ip=client.NetworkListenIP()}
   transport:="";if shadow!=nil||snapshot.ShadowTLS!=nil{transport="shadowtls-v3"}
+  obfs:=snapshot.Obfs;if obfs==""{obfs="none"}
   client.ObserveRuntime(snellcfg.RuntimeObservation{ScopeID:snapshot.ScopeID,NodeID:snapshot.NodeID,Transport:transport,
-   Version:snapshot.Version,Mode:snapshot.Mode,ListenIP:ip,Port:snapshot.Port,Users:len(snapshot.Users),
+   Version:snapshot.Version,Mode:snapshot.Mode,Obfs:obfs,ListenIP:ip,Port:snapshot.Port,Users:len(snapshot.Users),
    Listener:s.IsRunning(),AppliedAt:time.Now().Unix(),ExpiresAt:snapshot.Deadline.Unix()})
   return nil
  }

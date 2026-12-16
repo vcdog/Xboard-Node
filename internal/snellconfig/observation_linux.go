@@ -36,13 +36,19 @@ func bootID()(string,error){
  b,e:=os.ReadFile("/proc/sys/kernel/random/boot_id");return strings.TrimSpace(string(b)),e
 }
 
+// Accept legacy files without obfs, but never persist or display arbitrary
+// snapshot values. ShadowTLS is reported separately as a transport.
+func validObservedObfs(v snell.RuntimeObservation)bool{
+ return v.Obfs==""||v.Obfs=="none"||v.Obfs=="http"&&(v.Version==4||v.Version==5)&&v.Transport==""
+}
+
 // Runtime status is deliberately NOT fsynced and never used for admission
 // or billing. Failure only leaves health unknown; lease/PID checks bound
 // stale observations. Never create files outside the validated state dir.
 func WriteObservation(dir string,v snell.RuntimeObservation){
  if ValidateDir(dir)!=nil{return}
  path:=filepath.Join(dir,ObservationFile)
- if v.NodeID==0{_ = os.Remove(path);return}
+ if v.NodeID==0||!validObservedObfs(v){_ = os.Remove(path);return}
  ticks,e:=startTicks(os.Getpid());if e!=nil{return}
  boot,e:=bootID();if e!=nil||boot==""{return}
  b,e:=json.Marshal(Observation{v,os.Getpid(),ticks,boot});if e!=nil{return}
@@ -57,7 +63,7 @@ func ReadObservation(dir string,scope,node int64,now time.Time)(Observation,erro
  var v Observation
  if e:=ValidateDir(dir);e!=nil{return v,e}
  b,e:=ReadPrivate(filepath.Join(dir,ObservationFile),4096);if e!=nil{return v,e}
- if json.Unmarshal(b,&v)!=nil||v.ScopeID!=scope||v.NodeID!=node||
+ if json.Unmarshal(b,&v)!=nil||!validObservedObfs(v.RuntimeObservation)||v.ScopeID!=scope||v.NodeID!=node||
   v.AppliedAt<=0||v.AppliedAt>now.Unix()||v.ExpiresAt<=now.Unix()||
   v.ExpiresAt-v.AppliedAt>60||v.Users<0||v.Users>snell.MaxPSKPreviewUsers||
   (v.Transport!=""&&v.Transport!="shadowtls-v3")||v.Port<1024||v.Port>65535||(v.Version!=4&&v.Version!=5&&v.Version!=6)||

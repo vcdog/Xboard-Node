@@ -85,6 +85,16 @@ func configLoad(path,mode string)(snellconfig.Settings,*snell.ControlClient,erro
  c,client,e:=snellconfig.LoadMode(path,false);if e==nil{return c,client,nil}
  return snellconfig.LoadMode(path,true)
 }
+// Never dial a remote address from a diagnostic. A wildcard IPv4 listener
+// accepts loopback; a specific network bind must belong to this host.
+func networkProbeIP(ip string)string{
+ if ip=="0.0.0.0"{return "127.0.0.1"}
+ addrs,err:=net.InterfaceAddrs();if err!=nil{return ""}
+ for _,addr:=range addrs{
+  if local,ok:=addr.(*net.IPNet);ok&&local.IP.String()==ip{return ip}
+ }
+ return ""
+}
 func nodeView(c snellconfig.Settings,id int64,dir string,probe bool)NodeView{
  n:=NodeView{ID:id,Admission:"unknown",Writer:"unknown",ListenerProbe:"not_checked",AccountingState:"not_initialized"}
  if !exists(dir){n.Writer="absent";return n}
@@ -94,11 +104,17 @@ func nodeView(c snellconfig.Settings,id int64,dir string,probe bool)NodeView{
   if obs,e:=snellconfig.ReadObservation(dir,c.ScopeID,id,time.Now());e==nil{
    // A local probe is only permitted on the exact configured listener.
    expected:="127.0.0.1";if c.Ingress!=nil{expected=c.Ingress.ListenIP}
+   if c.NetworkListenIP!=""{expected=c.NetworkListenIP}
    if obs.ListenIP==expected{
     n.Runtime=&obs.RuntimeObservation;n.PID=obs.PID
     if probe&&obs.Listener&&obs.Users>0{
-     conn,e:=net.DialTimeout("tcp4",net.JoinHostPort(expected,strconv.Itoa(obs.Port)),400*time.Millisecond)
-     if e!=nil{n.ListenerProbe="unreachable"}else{conn.Close();n.ListenerProbe="tcp_reachable"}
+     target:=expected
+     if c.NetworkListenIP!=""{target=networkProbeIP(expected)}
+     n.ListenerProbe="unreachable"
+     if target!=""{
+      conn,e:=net.DialTimeout("tcp4",net.JoinHostPort(target,strconv.Itoa(obs.Port)),400*time.Millisecond)
+      if e==nil{conn.Close();n.ListenerProbe="tcp_reachable"}
+     }
     }
    }
   }

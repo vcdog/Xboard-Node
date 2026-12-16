@@ -20,6 +20,7 @@ A private PKI may additionally use `--ca-file` (root-owned private source). Conf
 
 - status: systemd state, validated local config, authenticated inventory, fresh per-node applied runtime and checkpoint summaries.
 - list / instance get: logical nodes from inventory plus retained historical state; unknown runtime is not shown as running.
+- The node's private `runtime-status.json` and CLI runtime JSON report `obfs` as `http` for Snell V4/V5 HTTP obfuscation or `none` when Snell obfuscation is off. ShadowTLS remains a separate `transport`. Older files omit `obfs`, shown as `obfs=unknown` in text. Status includes no user PSK, derivation key, token or HTTP host. For a wildcard IPv4 listener, the local health probe connects through loopback.
 - health: status plus a bounded TCP reachability probe on the exact configured local listener; zero admitted nodes, absent/expired observations, failed service, pending/invalid evidence or unreachable listeners are degraded (exit 1). It does not verify external client authentication or forwarding.
 - billing status/pending/inspect: checkpoint raw generation totals, pending raw reports/bytes and blocked-grant counts. No grant/token/user identity or raw checkpoint dump. The panel owns weighted settled totals; crash-before-checkpoint bytes cannot be recovered by inspection.
 - recovery status/check: active supervisor marker vs retained crash marker, invalid/legacy state and pending evidence. Absence of these flags is not proof of no crash loss. Never clears markers. 

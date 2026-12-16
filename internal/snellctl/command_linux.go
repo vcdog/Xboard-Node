@@ -169,8 +169,9 @@ func nodeText(out io.Writer,n NodeView){
  fmt.Fprintf(out,"Node %d  admission=%s  writer=%s  accounting=%s\n",n.ID,n.Admission,n.Writer,n.AccountingState)
  if n.Runtime!=nil{
   r:=n.Runtime
-  fmt.Fprintf(out,"  Snell V%d %s  %s:%d  users=%d  pid=%d  applied=%s  lease_expires=%s  kernel_listener=%t  probe=%s\n",
-   r.Version,r.Mode,r.ListenIP,r.Port,r.Users,n.PID,time.Unix(r.AppliedAt,0).Format(time.RFC3339),time.Unix(r.ExpiresAt,0).Format(time.RFC3339),r.Listener,n.ListenerProbe)
+  obfs:=r.Obfs;if obfs==""{obfs="unknown"}
+  fmt.Fprintf(out,"  Snell V%d %s  %s:%d  obfs=%s  users=%d  pid=%d  applied=%s  lease_expires=%s  kernel_listener=%t  probe=%s\n",
+   r.Version,r.Mode,r.ListenIP,r.Port,obfs,r.Users,n.PID,time.Unix(r.AppliedAt,0).Format(time.RFC3339),time.Unix(r.ExpiresAt,0).Format(time.RFC3339),r.Listener,n.ListenerProbe)
  }else{fmt.Fprintln(out,"  runtime: unknown or not currently applied")}
  if a:=n.Accounting;a!=nil{fmt.Fprintf(out,"  generation checkpoint up/down=%d/%d bytes; pending=%d reports (%d/%d bytes); blocked=%d\n",a.CheckpointUpload,a.CheckpointDownload,a.PendingReports,a.PendingUpload,a.PendingDownload,a.BlockedGrants)}
  if a:=n.Accounting;a!=nil{
