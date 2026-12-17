@@ -56,7 +56,10 @@ func TestMachineChildPreservesWatchPreference(t *testing.T){
  }
 }
 
-func TestM6MachineSupervisorWire(t *testing.T){
+func TestM6MachineSupervisorWire(t *testing.T){runMachineWire(t,false)}
+func TestMachineSettlementIsolationWire(t *testing.T){runMachineWire(t,true)}
+
+func runMachineWire(t *testing.T, inject bool){
  binary:=os.Getenv("XSE_M6_TEST_BINARY")
  if binary==""{t.Skip("requires built executable")}
  path,c:=localSettings(t);c.NodeID=0;c.NativeMachineID=8;c.RefreshSeconds=15;c.SampleMilliseconds=5000
@@ -70,6 +73,7 @@ func TestM6MachineSupervisorWire(t *testing.T){
  for _,l:=range listeners{l.Close()}
  var mu sync.Mutex
  inventory:=[]int64{11,12}
+ attempts:=0;inventoryCalls:=0
  maintenance:=false;acknowledged:=false;loadSeen:=false
  totals:=map[int64][2]int64{};seen:=map[string]string{}
  panel:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
@@ -77,6 +81,7 @@ func TestM6MachineSupervisorWire(t *testing.T){
   mu.Lock();defer mu.Unlock()
   switch r.URL.Path{
   case "/api/v2/server/snell/native/inventory":
+   inventoryCalls++
    _=json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"kind":"machine","native_machine_id":8,"nodes":inventory})
   case "/api/v2/server/snell/native/machine/runtime":
    var q struct{MachineID int64 `json:"machine_id"`;Runtime snell.MachineRuntime `json:"runtime"`}
@@ -112,6 +117,13 @@ func TestM6MachineSupervisorWire(t *testing.T){
     for _,row:=range q.Rows{n[0]+=row.Upload;n[1]+=row.Download}
     totals[q.NodeID]=n
    }
+   if inject&&q.NodeID==11{
+    attempts++
+    // Commit once, then lose the initial ACK and both in-process retries.
+    if attempts<=3{w.WriteHeader(503);return}
+    if attempts==4&&status!="duplicate"{t.Error("restart changed report identity")}
+    if attempts>4{digest=strings.Repeat("0",64)} // authenticated but invalid ACK
+   }
    _=json.NewEncoder(w).Encode(snell.Receipt{NodeID:q.NodeID,ReportID:q.ReportID,Digest:digest,Status:status,Charged:true})
   default:w.WriteHeader(404)
   }
@@ -143,6 +155,46 @@ func TestM6MachineSupervisorWire(t *testing.T){
   b:=make([]byte,4);if _,e=io.ReadFull(stream,b);e!=nil||string(b)!="ping"{t.Fatal("wire echo",e)}
  }
  wire(11);wire(12)
+ if inject{
+  waitFor:=func(label string,ok func()bool){
+   t.Helper()
+   for{
+    mu.Lock();ready:=ok();mu.Unlock()
+    if ready{return}
+    select{case <-ctx.Done():t.Fatal(label);case <-time.After(100*time.Millisecond):}
+   }
+  }
+  waitFor("retry budget",func()bool{return attempts>=3})
+  down:=func()bool{
+   conn,err:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[11])),200*time.Millisecond)
+   if err!=nil{return true};conn.Close();return false
+  }
+  waitFor("failed child still serving",down)
+  wire(12)
+  waitFor("no durable replay",func()bool{return attempts>=4})
+  wire(11)
+  waitFor("no invalid ACK",func()bool{return attempts>=5})
+  waitFor("rejected child still serving",down)
+  wire(12)
+  waitFor("fresh inventory after rejection",func()bool{return inventoryCalls>=3})
+  time.Sleep(time.Second)
+  if !down(){t.Fatal("permanent failure restarted")}
+  wire(12)
+  if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
+  e=<-done;stopped=true
+  if e==nil||ctx.Err()!=nil{t.Fatal("unsafe shutdown reported clean or timed out")}
+  if _,e=os.Stat(filepath.Join(c.StateDir,machineMarker));e!=nil{t.Fatal("lost recovery marker")}
+  state,e:=machineRecoverySummary(filepath.Join(c.StateDir,"node-11"),c.PanelURL,c.ScopeID,11)
+  if e!=nil||state.PendingReports!=1{t.Fatal("lost disputed report",e)}
+  mu.Lock();defer mu.Unlock()
+  if attempts!=5||totals[11]!=[2]int64{8,8}||totals[12]!=[2]int64{16,16}{t.Fatal("retry or debit count",attempts,totals)}
+  for _,event:=range []string{"settlement retry_http","settlement exhausted","settlement deferred","settlement rejected","isolated reason=settlement_rejected"}{
+   if !strings.Contains(output.String(),event){t.Fatal("missing diagnostic",event,output.String())}
+  }
+  if strings.Count(output.String(),"node 12 started")!=1||strings.Contains(output.String(),grant)||strings.Contains(output.String(),key){t.Fatal("sibling restarted or secret logged")}
+  t.Log("PASS lost ACK x3, original FIFO replay, uninterrupted sibling, bad receipt quarantine and retained marker")
+  return
+ }
  mu.Lock();inventory=[]int64{12};mu.Unlock()
  for{
   conn,e:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[11])),200*time.Millisecond)

@@ -62,12 +62,17 @@ func command(args []string,out,stderr io.Writer)int{
  // The observation is diagnostic only. No user IDs, credentials, or
  // accounting evidence are written to this short-lived file.
  client=client.WithRuntimeObserver(func(v snell.RuntimeObservation){snellconfig.WriteObservation(c.StateDir,v)})
+ client=client.WithSettlementObserver(func(event string){
+  if settlementEvent(event){fmt.Fprintln(stderr,"settlement",event)}
+ })
  box:=singbox.New(config.KernelConfig{Type:"singbox",ConfigDir:c.StateDir,LogLevel:"error"})
  if c.Ingress==nil{e=box.RunM5AccountingLocal(ctx,client,c.StateDir,c.Refresh(),c.Sample(),c.EnableUDP)
  }else{e=box.RunM6AccountingIngress(ctx,client,c.StateDir,c.Refresh(),c.Sample(),*c.Ingress)}
  if e!=nil&&!(ctx.Err()!=nil&&onlyCanceled(e)){
   // Do not print arbitrary kernel / HTTP / persisted-state errors containing
   // client credentials. An unsuccessful stop is never reported as clean.
+  if ctx.Err()==nil&&transientOnly(e){return transientExit}
+  if errors.Is(e,snell.ErrSettlementInvalid)||errors.Is(e,snell.ErrControlDenied){return invalidSettlementExit}
   fmt.Fprintln(stderr,"Snell runtime failed; retain accounting state and inspect panel evidence before restart")
   return 1
  }

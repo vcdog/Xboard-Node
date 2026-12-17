@@ -13,7 +13,6 @@ import (
  "path/filepath"
  "runtime"
  "strconv"
- "strings"
  "sync"
  "syscall"
  "time"
@@ -26,38 +25,21 @@ const machineMarker=".machine-recovery-required"
 const machineStopTimeout=25*time.Second
 const machineStartStagger=250*time.Millisecond
 
-type childDiagnostic struct {
+type machineLog struct{
  mu sync.Mutex
- data []byte
+ w io.Writer
 }
-func(d *childDiagnostic) Write(p []byte)(int,error){
- d.mu.Lock();defer d.mu.Unlock()
- const limit=2048
- if len(d.data)<limit{
-  n:=min(len(p),limit-len(d.data))
-  d.data=append(d.data,p[:n]...)
- }
- return len(p),nil
-}
-func(d *childDiagnostic) String()string{
- d.mu.Lock();defer d.mu.Unlock()
- value:=strings.TrimSpace(string(d.data))
- fields:=strings.Fields(value)
- for i,v:=range fields{
-  if len(v)>=32{
-   hexOnly:=true
-   for _,c:=range v{if !(c>='0'&&c<='9'||c>='a'&&c<='f'||c>='A'&&c<='F'){hexOnly=false;break}}
-   if hexOnly{fields[i]="[redacted]"}
-  }
- }
- return strings.Join(fields," ")
+func(l *machineLog)Write(b []byte)(int,error){
+ l.mu.Lock();defer l.mu.Unlock()
+ return l.w.Write(b)
 }
 type machineChild struct{
  id int64
  cmd *exec.Cmd
  done chan struct{}
  err error // written before closing done
- diagnostic *childDiagnostic
+ attempts int
+ started time.Time
 }
 
 func syncDir(path string)error{
@@ -103,12 +85,10 @@ func startMachineChild(ctx context.Context,exe string,c settings,id int64,events
  select{case <-ctx.Done():timer.Stop();return nil,ctx.Err();case <-timer.C:}
  path,e:=childConfig(c,id);if e!=nil{return nil,e}
  cmd:=exec.Command(exe,"run","--config",path)
- // Never send tokens as argv. Child stderr is captured in a bounded,
- // memory-only diagnostic buffer and emitted only after an unexpected exit.
- diagnostic:=&childDiagnostic{}
- cmd.Stdout=io.Discard;cmd.Stderr=diagnostic
+ // Never forward raw stderr or pass credentials as argv.
+ cmd.Stdout=io.Discard;cmd.Stderr=&childDiagnostic{id:id,out:out}
  cmd.SysProcAttr=&syscall.SysProcAttr{Pdeathsig:syscall.SIGTERM}
- child:=&machineChild{id:id,cmd:cmd,done:make(chan struct{}),diagnostic:diagnostic}
+ child:=&machineChild{id:id,cmd:cmd,done:make(chan struct{}),started:time.Now()}
  if e=cmd.Start();e!=nil{return nil,e}
  go func(){child.err=cmd.Wait();close(child.done);events<-child}()
  fmt.Fprintf(out,"machine node %d started (not listener readiness)\n",id)
@@ -117,12 +97,12 @@ func startMachineChild(ctx context.Context,exe string,c settings,id int64,events
 
 // Signal every selected child before waiting so one slow settlement does
 // not postpone another's admission revocation. Never drop its state.
-func stopMachineChildren(children map[int64]*machineChild,ids []int64,out io.Writer)error{
+func stopMachineChildren(children map[int64]*machineChild,ids []int64,out io.Writer,faults machineFaults,c settings)error{
  var result error
  for _,id:=range ids{
   child:=children[id]
   if child==nil{continue}
-  if e:=child.cmd.Process.Signal(syscall.SIGTERM);e!=nil{result=errors.Join(result,fmt.Errorf("node %d did not accept stop",id))}
+  if e:=child.cmd.Process.Signal(syscall.SIGTERM);e!=nil{faults.isolate(id,"stop_signal",out);result=errors.Join(result,fmt.Errorf("node %d did not accept stop",id))}
  }
  deadline:=time.Now().Add(machineStopTimeout)
  for _,id:=range ids{
@@ -132,15 +112,20 @@ func stopMachineChildren(children map[int64]*machineChild,ids []int64,out io.Wri
   select{
   case <-child.done:
   case <-timer.C:
+   faults.isolate(id,"stop_timeout",out)
    _=child.cmd.Process.Kill()
    <-child.done
    result=errors.Join(result,fmt.Errorf("node %d stop timeout",id))
   }
   timer.Stop()
   if child.err!=nil{
-   detail:=child.diagnostic.String()
-   if detail!=""{fmt.Fprintf(out,"machine node %d diagnostic: %s\n",id,detail)}
+   faults.isolate(id,"unclean_stop",out)
    result=errors.Join(result,fmt.Errorf("node %d settlement or process failed",id))
+  }
+  if child.err==nil&&child.attempts>0&&!recoveryCheckpointSafe(c,id,false){
+   // SIGTERM can interrupt a replacement before Begin has drained the FIFO.
+   faults.isolate(id,"incomplete_replay",out)
+   result=errors.Join(result,fmt.Errorf("node %d replay incomplete",id))
   }
   delete(children,id)
   fmt.Fprintf(out,"machine node %d exited\n",id)
@@ -157,12 +142,20 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
  // supervisor goroutine on that thread until all children are reaped.
  runtime.LockOSThread();defer runtime.UnlockOSThread()
  lock,e:=claimMachine(c.StateDir);if e!=nil{return e};defer lock.Close()
+ out=&machineLog{w:out}
  children:=map[int64]*machineChild{}
+ faults:=machineFaults{}
+ onExit:=func(child *machineChild){
+  if children[child.id]!=child{return}
+  delete(children,child.id)
+  faults.exited(child,out)
+ }
  // At most 16 live children plus one bounded reconciliation of old
  // children; drain stale exit notifications before starting replacements.
  events:=make(chan *machineChild,2*snell.MaxMachineNodes)
  defer func(){
-  retErr=errors.Join(retErr,stopMachineChildren(children,machineIDs(children),out))
+  retErr=errors.Join(retErr,stopMachineChildren(children,machineIDs(children),out,faults,c))
+  if len(faults)>0{retErr=errors.Join(retErr,errors.New("node recovery review required"))}
   if retErr==nil{
    if e:=os.Remove(filepath.Join(c.StateDir,machineMarker));e!=nil{retErr=e}else{retErr=syncDir(c.StateDir)}
   }
@@ -176,27 +169,35 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
   if e!=nil{
    // Transport or malformed inventory is not authorization. Existing
    // children still enforce their own leases; conservatively drain now.
-   if e=stopMachineChildren(children,machineIDs(children),out);e!=nil{return e}
+   _=stopMachineChildren(children,machineIDs(children),out,faults,c)
    fmt.Fprintln(out,"machine inventory unavailable; no new children")
   }else{
    wanted:=map[int64]bool{};for _,id:=range ids{wanted[id]=true}
    var remove []int64
    for id:=range children{if !wanted[id]{remove=append(remove,id)}}
-   if e=stopMachineChildren(children,remove,out);e!=nil{return e}
+   _=stopMachineChildren(children,remove,out,faults,c)
    // Exit notifications from intentionally stopped children are stale.
-   // Any remaining current child that exited is an operator recovery gate.
+   // Process current exits before reconciling the authenticated inventory.
    for draining:=true;draining;{
     select{
     case child:=<-events:
-     if children[child.id]==child{return fmt.Errorf("node %d exited unexpectedly",child.id)}
+     onExit(child)
     default:draining=false
     }
    }
-   if len(ids)==0&&len(children)==0{checkMaintenance(ctx,c,client,out)}
+   if len(ids)==0&&len(children)==0&&len(faults)==0{checkMaintenance(ctx,c,client,out)}
    for _,id:=range ids{
     if ctx.Err()!=nil{return nil}
     if children[id]!=nil{continue}
-    child,e:=startMachineChild(ctx,exe,c,id,events,out);if e!=nil{if ctx.Err()!=nil{return nil};return e}
+    fault,failed:=faults[id]
+    if failed{
+     if fault.retryAt.IsZero()||time.Now().Before(fault.retryAt){continue}
+     if !recoveryCheckpointSafe(c,id,true){faults.isolate(id,"unsafe_checkpoint",out);continue}
+    }
+    child,e:=startMachineChild(ctx,exe,c,id,events,out)
+    if e!=nil{if ctx.Err()!=nil{return nil};faults.isolate(id,"start_failed",out);continue}
+    child.attempts=fault.attempts
+    delete(faults,id)
     children[id]=child
    }
   }
@@ -208,7 +209,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
    case <-ctx.Done():return nil
    case <-tick.C:waiting=false
    case child:=<-events:
-    if children[child.id]==child{return fmt.Errorf("node %d exited unexpectedly",child.id)}
+    onExit(child)
    }
   }
  }

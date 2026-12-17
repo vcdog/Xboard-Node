@@ -67,6 +67,7 @@ type AccountingReporter struct{
  previousQuotaInstance string
  quotaHandoffDone bool
  pausedQuota bool // terminal; no more capture/admission after proof
+ liveSettlementErr error // prevents a second shutdown send after terminal live failure
 }
 
 func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporter,error){
@@ -144,10 +145,13 @@ func(a *AccountingReporter)save(next accountingState)(err error){
 
 // Drain only removes an exact, verified ACK. Failed HTTP response retains
 // the same ID/body, including the original user billing grant.
-func(a *AccountingReporter)Drain(ctx context.Context)error{
+func(a *AccountingReporter)Drain(ctx context.Context)error{return a.drain(ctx,false)}
+
+func(a *AccountingReporter)drain(ctx context.Context,retrySettlement bool)error{
  // At most one HTTP sender. Do not hold the state lock during network IO:
  // the sampler can durably append additional reports while the ACK is slow.
  a.drainMu.Lock();defer a.drainMu.Unlock()
+ if retrySettlement&&a.liveSettlementErr!=nil{return a.liveSettlementErr}
  for{
   if err:=ctx.Err();err!=nil{return err}
   a.mu.Lock()
@@ -155,7 +159,13 @@ func(a *AccountingReporter)Drain(ctx context.Context)error{
   if len(a.state.Pending)==0{a.mu.Unlock();return nil}
   report:=a.state.Pending[0]
   a.mu.Unlock()
-  receipt,err:=a.client.Report(ctx,report);if err!=nil{return err}
+  var receipt Receipt
+  var err error
+  if retrySettlement{receipt,err=a.client.reportSettlementRetry(ctx,report)}else{receipt,err=a.client.Report(ctx,report)}
+  if err!=nil{
+   if retrySettlement&&ctx.Err()==nil{a.liveSettlementErr=err}
+   return err
+  }
   a.mu.Lock()
   if a.poisoned||a.lock==nil||len(a.state.Pending)==0||a.state.Pending[0].ReportID!=report.ReportID{
    a.mu.Unlock();return errors.New("snell: accounting ACK state changed")
@@ -254,12 +264,14 @@ func advanceCaptureWatermark(next *accountingState)error{
  return nil
 }
 
-func(a *AccountingReporter)Begin(ctx context.Context)error{
+func(a *AccountingReporter)Begin(ctx context.Context)error{return a.begin(ctx,false)}
+
+func(a *AccountingReporter)begin(ctx context.Context,retrySettlement bool)error{
  a.mu.Lock()
  begun:=a.begun
  a.mu.Unlock()
  if begun{return errors.New("snell: tracker generation already started")}
- if err:=a.Drain(ctx);err!=nil{return err}
+ if err:=a.drain(ctx,retrySettlement);err!=nil{return err}
  a.mu.Lock();defer a.mu.Unlock()
  if a.begun{return errors.New("snell: tracker generation already started")}
  bootID,err:=currentLinuxBootID();if err!=nil{return err}

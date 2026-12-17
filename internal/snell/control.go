@@ -38,6 +38,7 @@ type ControlClient struct {
  networkShadow *ShadowTLSNetwork // fixed operator-selected TLS backend
  shadowLab *ShadowTLSLab // explicit local fixture ports
  runtimeObserver func(RuntimeObservation) // optional, diagnostic only
+ settlementObserver func(string) // optional allowlisted settlement lifecycle events
 }
 
 type SnapshotUser struct {
@@ -112,6 +113,10 @@ func(c *ControlClient) IsResetDrainPreview()bool{return c.resetDrain}
 func(c *ControlClient) QuotaReservationPreview()*ControlClient{next:=*c.ResetDrainPreview();next.quotaReservation=true;return &next}
 func(c *ControlClient) IsQuotaReservationPreview()bool{return c.quotaReservation}
 
+// WithSettlementObserver attaches an optional diagnostic observer. Events do
+// not contain report, grant, user or transport details.
+func(c *ControlClient) WithSettlementObserver(fn func(event string))*ControlClient{next:=*c;next.settlementObserver=fn;return &next}
+
 func randomID()(string,error){var b [16]byte;_,e:=rand.Read(b[:]);return hex.EncodeToString(b[:]),e}
 
 func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
@@ -122,24 +127,45 @@ func(c *ControlClient) post(ctx context.Context,path string,body,out any)error{
 func(c *ControlClient) postResponse(ctx context.Context,path string,body,out any)(http.Header,error){
  data,e:=json.Marshal(body);if e!=nil{return nil,errors.New("snell: encode control request")}
  if len(data)>524288{return nil,errors.New("snell: control request too large")}
+ return c.postResponseData(ctx,path,data,out)
+}
+
+func(c *ControlClient) postResponseData(ctx context.Context,path string,data []byte,out any)(http.Header,error){
  req,e:=http.NewRequestWithContext(ctx,http.MethodPost,c.origin+"/api/v2/server/snell/native/"+path,bytes.NewReader(data))
  if e!=nil{return nil,errors.New("snell: invalid control request")}
  req.Header.Set("Authorization","Bearer "+c.token)
  req.Header.Set("Content-Type","application/json")
  req.Header.Set("Accept","application/json")
  res,e:=c.http.Do(req)
- if e!=nil{return nil,errors.New("snell: control request failed")}
+ if e!=nil{
+  if path=="settle"{
+   if ctx.Err()!=nil{return nil,ctx.Err()}
+   if transientSettlementTransport(e){return nil,settlementRetryableError{"retry_transport"}}
+   return nil,ErrSettlementInvalid
+  }
+  return nil,errors.New("snell: control request failed")
+ }
  defer res.Body.Close()
  if res.StatusCode!=http.StatusOK{
+  if path=="settle"&&temporarySettlementStatus(res.StatusCode){return nil,settlementRetryableError{"retry_http"}}
   switch res.StatusCode{case 401,403,404,409:return nil,ErrControlDenied}
+  if path=="settle"{return nil,ErrSettlementInvalid}
   return nil,errors.New("snell: control rejected request")
  }
  raw,e:=io.ReadAll(io.LimitReader(res.Body,1048577))
- if e!=nil||len(raw)>1048576{return nil,errors.New("snell: control response too large or unreadable")}
+ if e!=nil{
+  if path=="settle"{
+   if ctx.Err()!=nil{return nil,ctx.Err()}
+   if transientSettlementTransport(e){return nil,settlementRetryableError{"retry_transport"}}
+   return nil,ErrSettlementInvalid
+  }
+  return nil,errors.New("snell: control response too large or unreadable")
+ }
+ if len(raw)>1048576{if path=="settle"{return nil,ErrSettlementInvalid};return nil,errors.New("snell: control response too large or unreadable")}
  d:=json.NewDecoder(bytes.NewReader(raw));d.DisallowUnknownFields()
- if e=d.Decode(out);e!=nil{return nil,errors.New("snell: invalid control response")}
+ if e=d.Decode(out);e!=nil{if path=="settle"{return nil,ErrSettlementInvalid};return nil,errors.New("snell: invalid control response")}
  var extra any
- if d.Decode(&extra)!=io.EOF{return nil,errors.New("snell: trailing control response")}
+ if d.Decode(&extra)!=io.EOF{if path=="settle"{return nil,ErrSettlementInvalid};return nil,errors.New("snell: trailing control response")}
  return res.Header.Clone(),nil
 }
 

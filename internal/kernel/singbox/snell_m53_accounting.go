@@ -41,7 +41,9 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
  client=client.WithRuntimeWatch()
  reporter,err:=snellcfg.OpenAccountingReporter(client,dir);if err!=nil{return err}
  defer reporter.Close()
- if err=reporter.Begin(ctx);err!=nil{return err}
+ begin:=reporter.Begin
+ if client.IsBillingPreview(){begin=reporter.BeginSettlement}
+ if err=begin(ctx);err!=nil{return err}
  if client.IsQuotaReservationPreview(){client,err=reporter.ResumeQuotaControl(ctx);if err!=nil{return err}}
  runCtx,cancel:=context.WithCancel(ctx)
  defer cancel()
@@ -106,6 +108,8 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
  // Failure of either worker stops authorization and retains staged reports.
  done:=make(chan error,2)
  wake:=make(chan struct{},1)
+ drain:=reporter.Drain
+ if client.IsBillingPreview(){drain=reporter.DrainSettlement}
  deviceWake:=make(chan struct{},1)
  var deviceDone chan struct{}
  if client.IsDeviceSyncPreview(){
@@ -202,7 +206,7 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
    select{
    case <-runCtx.Done():done<-nil;return
    case <-wake:
-    if e:=reporter.Drain(runCtx);e!=nil{
+    if e:=drain(runCtx);e!=nil{
      if runCtx.Err()!=nil{done<-nil}else{done<-e;cancel()}
      return
     }
@@ -257,7 +261,7 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
    }
   }
   finalErr:=capture(ct,true)
-  if finalErr==nil{flushCtx,stop:=context.WithTimeout(context.Background(),5*time.Second);finalErr=reporter.Drain(flushCtx);stop()}
+  if finalErr==nil{flushCtx,stop:=context.WithTimeout(context.Background(),5*time.Second);finalErr=drain(flushCtx);stop()}
   if quota&&proven&&ctx.Err()!=nil&&collectErr==nil&&finalErr==nil{
    finalErr=reporter.MarkQuotaClean(final)
   }else if quota&&!proven{
