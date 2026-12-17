@@ -33,3 +33,28 @@ func TestSnellNativeRuntimeCountsIPUsers(t *testing.T){
  if _,_,ok=s.snellNativeRuntime(bound,false);ok{t.Fatal("unapplied runtime must remain unknown")}
  if u,m,ok:=s.snellNativeRuntime(bound,true);!ok||u!=0||m.KernelStatus||m.TotalUsers!=0{t.Fatal("applied empty runtime must explicitly report stopped zero")}
 }
+
+type legacyShadowTLSMetrics struct{}
+
+func (legacyShadowTLSMetrics) ShadowTLSRuntimeMetrics() (uint64, uint64, uint64, uint64, uint64, uint64, uint64, bool) {
+	return 1, 0, 2, 1, 1, 0, 1, true
+}
+
+type extendedShadowTLSMetrics struct{ legacyShadowTLSMetrics }
+
+func (extendedShadowTLSMetrics) ShadowTLSRuntimeMetricsV2() (shadowRuntimeSnapshot, bool) {
+	return shadowRuntimeSnapshot{Accepted: 3, Completed: 1, Failed: 1, Canceled: 1, HandshakeUSTotal: 77, OuterDisconnect: 1, InnerTimeout: 1, TCPSampled: 3, TCPRetransmitted: 1}, true
+}
+func TestShadowTLSRuntimeSnapshotCompatibility(t *testing.T) {
+	legacy, ok := shadowTLSRuntimeSnapshot(legacyShadowTLSMetrics{})
+	if !ok || legacy.Quality != nil || legacy.Accepted != 2 {
+		t.Fatal("legacy snapshot rejected", legacy, ok)
+	}
+	extended, ok := shadowTLSRuntimeSnapshot(extendedShadowTLSMetrics{})
+	if !ok || extended.Quality == nil || extended.Quality.HandshakeUSTotal != 77 || extended.Quality.TCPRetransmitted != 1 {
+		t.Fatal("extended snapshot dropped", extended, ok)
+	}
+	if _, ok = shadowTLSRuntimeSnapshot(struct{}{}); ok {
+		t.Fatal("unsupported source accepted")
+	}
+}

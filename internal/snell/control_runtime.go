@@ -51,11 +51,35 @@ type ShadowTLSMetrics struct {
  Failed uint64 `json:"handshake_failed_total"`
  Canceled uint64 `json:"handshake_canceled_total"`
  Rejected uint64 `json:"admission_rejected_total"`
+ Quality *ShadowTLSQualityMetrics `json:"quality,omitempty"`
+}
+// Optional quality counters from a compatible core. These are listener-local
+// diagnostics and never credential, authorization or billing evidence.
+type ShadowTLSQualityMetrics struct {
+ HandshakeUSTotal uint64 `json:"handshake_us_total"`
+ OuterTimeout uint64 `json:"outer_timeout"`
+ OuterDisconnect uint64 `json:"outer_disconnect"`
+ OuterUnverified uint64 `json:"outer_unverified"`
+ InnerTimeout uint64 `json:"inner_timeout"`
+ InnerDisconnect uint64 `json:"inner_disconnect"`
+ InnerRejected uint64 `json:"inner_rejected"`
+ TCPSampled uint64 `json:"tcp_sampled"`
+ TCPRetransmitted uint64 `json:"tcp_retransmitted"`
+}
+func(q ShadowTLSQualityMetrics) Valid(accepted,active,completed,failed uint64)bool{
+ const max=uint64(9007199254740991)
+ return q.HandshakeUSTotal<=max&&q.OuterTimeout<=max&&q.OuterDisconnect<=max&&q.OuterUnverified<=max&&
+  q.InnerTimeout<=max&&q.InnerDisconnect<=max&&q.InnerRejected<=max&&q.TCPSampled<=max&&q.TCPRetransmitted<=max&&
+  (completed!=0||q.HandshakeUSTotal==0)&&
+  q.OuterTimeout+q.OuterDisconnect<=failed&&q.OuterTimeout+q.OuterDisconnect+q.OuterUnverified==failed&&
+  q.InnerTimeout+q.InnerDisconnect<=completed&&q.InnerTimeout+q.InnerDisconnect+q.InnerRejected<=completed&&
+  active<=accepted&&q.TCPSampled<=accepted-active&&q.TCPRetransmitted<=q.TCPSampled
 }
 func(m ShadowTLSMetrics) Valid()bool{
  const max=uint64(9007199254740991)
  return m.Active<=1000000&&m.Pending<=m.Active&&m.Accepted<=max&&m.Completed<=max&&m.Failed<=max&&m.Canceled<=max&&m.Rejected<=max&&
-  m.Accepted==m.Completed+m.Failed+m.Canceled+m.Pending&&m.Active-m.Pending<=m.Completed
+  m.Accepted==m.Completed+m.Failed+m.Canceled+m.Pending&&m.Active-m.Pending<=m.Completed&&
+  (m.Quality==nil||m.Quality.Valid(m.Accepted,m.Active,m.Completed,m.Failed))
 }
 const DefaultRuntimeInterval=60*time.Second
 
