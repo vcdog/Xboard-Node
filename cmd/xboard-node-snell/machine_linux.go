@@ -163,8 +163,11 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
  exe,e:=os.Executable();if e!=nil{return e}
  tick:=time.NewTicker(c.Refresh());defer tick.Stop()
  var sampler machineSampler
+ var pendingListeners []snell.RetiredListener
+ wanted:=map[int64]bool{}
  for{
-  ids,e:=client.MachineInventory(ctx,c.NativeMachineID)
+  stopped:=confirmedStoppedListeners(pendingListeners,wanted,children,faults)
+  ids,retired,e:=client.MachineInventoryWithListenerEvidence(ctx,c.NativeMachineID,stopped)
   if ctx.Err()!=nil{return nil}
   if e!=nil{
    // Transport or malformed inventory is not authorization. Existing
@@ -172,7 +175,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
    _=stopMachineChildren(children,machineIDs(children),out,faults,c)
    fmt.Fprintln(out,"machine inventory unavailable; no new children")
   }else{
-   wanted:=map[int64]bool{};for _,id:=range ids{wanted[id]=true}
+   wanted=map[int64]bool{};for _,id:=range ids{wanted[id]=true}
    var remove []int64
    for id:=range children{if !wanted[id]{remove=append(remove,id)}}
    _=stopMachineChildren(children,remove,out,faults,c)
@@ -200,6 +203,9 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
     delete(faults,id)
     children[id]=child
    }
+   // Answer a challenge only after reconciliation, and recheck kernel socket
+   // state immediately before the next poll sends it.
+   pendingListeners=confirmedStoppedListeners(retired,wanted,children,faults)
   }
   // Diagnostic reporting is bounded and never decides admission or accounting.
   if e==nil{sampler.report(ctx,c,client,children)}
