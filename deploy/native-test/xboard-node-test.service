@@ -1,0 +1,43 @@
+[Unit]
+Description=Xboard native test machine 15
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=xboard-node-test
+Group=xboard-node-test
+WorkingDirectory=/var/lib/xboard-node-test
+EnvironmentFile=/etc/xboard-node-test/credentials.env
+Environment=HOME=/var/lib/xboard-node-test
+ExecStart=/usr/local/bin/xboard-node-test -health-loopback -c /etc/xboard-node-test/config.yml
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=25
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/xboard-node-test
+InaccessiblePaths=-/etc/xboard-node -/var/lib/xboard-node -/etc/xboard-node-snell -/var/lib/xboard-node-snell
+# Only ports reserved for the native UAT instance. Health is loopback only.
+SocketBindDeny=any
+SocketBindAllow=tcp:65531
+SocketBindAllow=tcp:41682-41684
+SocketBindAllow=udp:41682-41684
+MemoryMax=512M
+CPUQuota=100%
+TasksMax=256
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

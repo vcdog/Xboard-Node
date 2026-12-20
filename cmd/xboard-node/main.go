@@ -27,6 +27,7 @@ var (
 
 func main() {
 	configPath := flag.String("c", "config.yml", "config file path")
+	loopback := flag.Bool("health-loopback", false, "bind health checks to IPv4 loopback only")
 	showVersion := flag.Bool("v", false, "show version")
 	flag.Parse()
 
@@ -51,18 +52,22 @@ func main() {
 	// Apply runtime memory tuning before anything else allocates.
 	applyRuntimeConfig(instances[0].Runtime)
 
-	runWithReload(rootCfg, *configPath)
+	runWithReload(rootCfg, *configPath, *loopback)
 }
 
 // runWithReload restarts all node services when the config file changes.
-func runWithReload(initialRoot *config.RootConfig, configPath string) {
+func runWithReload(initialRoot *config.RootConfig, configPath string, loopback bool) {
 	var healthSrv *http.Server
 	var healthPort int
 	startHealth := func(port int) {
 		if port <= 0 {
 			return
 		}
-		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+		addr := fmt.Sprintf(":%d", port)
+		if loopback {
+			addr = "127.0.0.1" + addr
+		}
+		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			nlog.Core().Error("failed to start health check listener", "port", port, "error", err)
 			os.Exit(1)
@@ -76,7 +81,7 @@ func runWithReload(initialRoot *config.RootConfig, configPath string) {
 		healthSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 		healthPort = port
 		go func() {
-			nlog.Core().Debug(fmt.Sprintf("health check listening on :%d", port))
+			nlog.Core().Debug(fmt.Sprintf("health check listening on %s", addr))
 			if err := healthSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 				nlog.Core().Warn("health check server stopped", "error", err)
 			}

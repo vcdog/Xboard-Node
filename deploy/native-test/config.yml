@@ -1,0 +1,12 @@
+panel:
+  url: "https://cloud-test.ijeko.com"
+machine:
+  machine_id: 15
+  token_env: XBOARD_TEST_MACHINE_TOKEN
+kernel:
+  type: xray
+  config_dir: /var/lib/xboard-node-test
+health_port: 65531
+log:
+  level: info
+  output: stdout

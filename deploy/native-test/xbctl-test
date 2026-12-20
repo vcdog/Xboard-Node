@@ -1,0 +1,391 @@
+#!/usr/bin/env bash
+# Administrative helper for the isolated native test node only.
+set -euo pipefail
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+readonly SERVICE=xboard-node-test.service
+readonly ACCOUNT=xboard-node-test
+readonly BINARY=/usr/local/bin/xboard-node-test
+readonly CLI=/usr/local/bin/xbctl-test
+readonly UNIT=/etc/systemd/system/xboard-node-test.service
+readonly CONFIG=/etc/xboard-node-test
+readonly STATE=/var/lib/xboard-node-test
+readonly BACKUP_DIR=/var/backups/xboard-node-test
+readonly BACKUP_BINARY=/var/backups/xboard-node-test/xboard-node-test.previous
+readonly BACKUP_SHA=/var/backups/xboard-node-test/xboard-node-test.previous.sha256
+readonly LOCK=/run/lock/xboard-node-test.lock
+readonly HEALTH_URL=http://127.0.0.1:65531/healthz
+readonly PANEL_URL=https://cloud-test.ijeko.com
+readonly MACHINE_ID=15
+stage=''
+candidate_version=''
+
+cleanup() {
+    [[ -z "$stage" ]] || rm -f -- "$stage"
+}
+trap cleanup EXIT
+
+fail() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat >&2 <<'HELP'
+Usage:
+  xbctl-test list
+  xbctl-test status
+  xbctl-test start|stop|restart|logs
+  xbctl-test upgrade ABSOLUTE_BINARY SHA256
+  xbctl-test rollback
+  xbctl-test uninstall --confirm
+HELP
+    exit 2
+}
+
+require_command() {
+    command -v "$1" >/dev/null 2>&1 || fail "required command missing: $1"
+}
+
+no_symlink() {
+    [[ ! -L "$1" ]] || fail "refusing symlinked test path: $1"
+}
+
+root_owned_file_or_absent() {
+    local path=$1
+    no_symlink "$path"
+    [[ ! -e "$path" ]] || {
+        [[ -f "$path" && "$(stat -c %u -- "$path")" == 0 ]] ||
+            fail "untrusted test file: $path"
+    }
+}
+
+safe_parents() {
+    local path
+    for path in /usr/local/bin /etc/systemd/system /var/backups /run/lock; do
+        [[ -d "$path" && ! -L "$path" ]] || fail "unsafe managed parent: $path"
+    done
+}
+
+managed_paths_safe() {
+    local path
+    safe_parents
+    for path in "$BINARY" "$CLI" "$UNIT" "$BACKUP_BINARY" "$BACKUP_SHA" "$LOCK"; do
+        root_owned_file_or_absent "$path"
+    done
+    no_symlink "$BACKUP_DIR"
+    [[ ! -e "$BACKUP_DIR" || -d "$BACKUP_DIR" ]] || fail 'invalid test backup directory'
+    no_symlink "$CONFIG"
+    no_symlink "$STATE"
+}
+
+require_root() {
+    [[ ${EUID:-$(id -u)} == 0 ]] || fail 'root required for this operation'
+}
+
+lock_mutation() {
+    require_root
+    require_command flock
+    managed_paths_safe
+    if [[ ! -e "$LOCK" ]]; then
+        (set -o noclobber; : > "$LOCK") 2>/dev/null || fail 'cannot create operation lock'
+        chmod 0600 -- "$LOCK"
+        chown root:root -- "$LOCK"
+    fi
+    [[ -f "$LOCK" && ! -L "$LOCK" && "$(stat -c '%u:%a' -- "$LOCK")" == 0:600 ]] ||
+        fail 'invalid operation lock'
+    exec 9<>"$LOCK"
+    flock -n 9 || fail 'another test-node operation is active'
+}
+
+unit_contract() {
+    local fragment dropins user exec_start
+    root_owned_file_or_absent "$UNIT"
+    [[ -f "$UNIT" ]] || fail 'test service unit is not installed'
+    fragment=$(systemctl show "$SERVICE" -p FragmentPath --value) || fail 'cannot inspect test service'
+    dropins=$(systemctl show "$SERVICE" -p DropInPaths --value) || fail 'cannot inspect test service'
+    user=$(systemctl show "$SERVICE" -p User --value) || fail 'cannot inspect test service'
+    exec_start=$(systemctl show "$SERVICE" -p ExecStart --value) || fail 'cannot inspect test service'
+    [[ "$fragment" == "$UNIT" && -z "$dropins" && "$user" == "$ACCOUNT" &&
+       "$exec_start" == *"path=$BINARY ;"* && "$exec_start" == *'-health-loopback'* ]] ||
+        fail 'test service contract mismatch'
+}
+
+active_state() {
+    systemctl show "$SERVICE" -p ActiveState --value
+}
+
+is_active() {
+    [[ "$(active_state)" == active ]]
+}
+
+health_once() {
+    local body
+    body=$(curl --noproxy '*' --fail --silent --show-error --max-time 2 -- "$HEALTH_URL") || return 1
+    [[ "$body" == '{"status":"ok"}' ]]
+}
+
+health_wait() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        health_once && return 0
+        sleep 1
+    done
+    return 1
+}
+
+safe_value() {
+    [[ "$2" =~ ^[A-Za-z0-9._:/@+,-]*$ ]] || fail "unsafe $1 returned by systemd"
+    printf '%s' "$2"
+}
+
+show_list() {
+    local state health=unhealthy
+    unit_contract
+    state=$(active_state)
+    safe_value ActiveState "$state" >/dev/null
+    if [[ "$state" == active ]] && health_once; then health=healthy; fi
+    printf 'Target: %s\nMachine: %s\nService: %s\nHealth: %s\n' \
+        "$PANEL_URL" "$MACHINE_ID" "$state" "$health"
+    [[ "$state" == active && "$health" == healthy ]]
+}
+
+show_status() {
+    local active sub pid enabled health=unhealthy
+    unit_contract
+    active=$(active_state)
+    sub=$(systemctl show "$SERVICE" -p SubState --value)
+    pid=$(systemctl show "$SERVICE" -p MainPID --value)
+    enabled=$(systemctl show "$SERVICE" -p UnitFileState --value)
+    safe_value ActiveState "$active" >/dev/null
+    safe_value SubState "$sub" >/dev/null
+    safe_value MainPID "$pid" >/dev/null
+    safe_value UnitFileState "$enabled" >/dev/null
+    if [[ "$active" == active ]] && health_once; then health=healthy; fi
+    printf 'Target: %s\nMachine: %s\nActiveState: %s\nSubState: %s\nMainPID: %s\nUnitFileState: %s\nHealth: %s\n' \
+        "$PANEL_URL" "$MACHINE_ID" "$active" "$sub" "$pid" "$enabled" "$health"
+    [[ "$active" == active && "$health" == healthy ]]
+}
+
+start_service() {
+    unit_contract
+    systemctl start "$SERVICE"
+    is_active || fail 'test service did not become active'
+    if ! health_wait; then
+        systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+        fail 'test service failed local health check and was stopped'
+    fi
+    echo 'Test service started and healthy.'
+}
+
+stop_service() {
+    unit_contract
+    systemctl stop "$SERVICE"
+    [[ "$(active_state)" == inactive ]] || fail 'test service did not stop cleanly'
+    echo 'Test service stopped.'
+}
+
+restart_service() {
+    unit_contract
+    systemctl restart "$SERVICE"
+    is_active || fail 'test service did not become active'
+    if ! health_wait; then
+        systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+        fail 'test service failed local health check and was stopped'
+    fi
+    echo 'Test service restarted and healthy.'
+}
+
+show_logs() {
+    unit_contract
+    # Bound both the journal query and each emitted line. Redact common secret
+    # forms and high-entropy strings; never print unit environment or config.
+    journalctl --unit "$SERVICE" --lines 100 --no-pager --output short-iso 2>&1 |
+        sed -E \
+            -e 's#(https?://)[^/@[:space:]]+:[^/@[:space:]]+@#\1[REDACTED]@#g' \
+            -e 's/([Aa]uthorization:?[[:space:]]*[Bb]earer)[[:space:]]+[^[:space:]]+/\1 [REDACTED]/g' \
+            -e 's/((token|secret|password|passwd|api[_-]?key)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+/\1[REDACTED]/Ig' \
+            -e 's/([?&](token|key|secret|password)=)[^&[:space:]]+/\1[REDACTED]/Ig' \
+            -e 's/[[:alnum:]_+\/=.-]{32,}/[REDACTED]/g' |
+        awk 'NR <= 100 { print substr($0, 1, 2048) }'
+}
+
+make_backup_dir() {
+    if [[ ! -e "$BACKUP_DIR" ]]; then
+        install -d -m 0700 -o root -g root -- "$BACKUP_DIR"
+    fi
+    [[ "$(stat -c '%u:%a' -- "$BACKUP_DIR")" == 0:700 ]] || fail 'unsafe test backup directory'
+}
+
+write_backup_from() {
+    local source=$1 tmp sha_tmp digest
+    make_backup_dir
+    tmp=$(mktemp "$BACKUP_DIR/.binary.XXXXXXXX")
+    install -m 0600 -o root -g root -- "$source" "$tmp"
+    digest=$(sha256sum -- "$tmp"); digest=${digest%% *}
+    sha_tmp=$(mktemp "$BACKUP_DIR/.sha.XXXXXXXX")
+    printf '%s  xboard-node-test.previous\n' "$digest" > "$sha_tmp"
+    chmod 0600 -- "$sha_tmp"
+    chown root:root -- "$sha_tmp"
+    mv -T -- "$tmp" "$BACKUP_BINARY"
+    mv -T -- "$sha_tmp" "$BACKUP_SHA"
+}
+
+verify_backup() {
+    root_owned_file_or_absent "$BACKUP_BINARY"
+    root_owned_file_or_absent "$BACKUP_SHA"
+    [[ -f "$BACKUP_BINARY" && -f "$BACKUP_SHA" ]] || fail 'rollback backup unavailable'
+    [[ "$(stat -c '%u:%a' -- "$BACKUP_BINARY")" == 0:600 &&
+       "$(stat -c '%u:%a' -- "$BACKUP_SHA")" == 0:600 ]] || fail 'unsafe rollback backup'
+    (cd "$BACKUP_DIR" && sha256sum -c --status xboard-node-test.previous.sha256) ||
+        fail 'rollback backup checksum mismatch'
+}
+
+stage_candidate() {
+    local source=$1 expected=${2,,} canonical actual version help
+    [[ "$source" == /* ]] || fail 'candidate path must be absolute'
+    [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || fail 'SHA256 must be 64 hexadecimal characters'
+    [[ -f "$source" && ! -L "$source" ]] || fail 'candidate must be a regular non-symlink file'
+    canonical=$(realpath -e -- "$source") || fail 'candidate path cannot be resolved'
+    [[ "$canonical" == "$source" ]] || fail 'candidate path must be canonical and contain no symlink aliases'
+    stage=$(mktemp /usr/local/bin/.xboard-node-test-stage.XXXXXXXX)
+    install -m 0755 -o root -g root -- "$source" "$stage"
+    actual=$(sha256sum -- "$stage"); actual=${actual%% *}
+    [[ "$actual" == "$expected" ]] || fail 'candidate SHA256 mismatch'
+    version=$(timeout 10 runuser -u "$ACCOUNT" -- "$stage" -v 2>&1) || fail 'candidate version check (-v) failed'
+    [[ -n "$version" && ${#version} -le 256 && "$version" != *$'\n'* && "$version" =~ ^[[:print:]]+$ ]] ||
+        fail 'candidate returned an invalid version string'
+    help=$(timeout 10 runuser -u "$ACCOUNT" -- "$stage" -h 2>&1) || fail 'candidate help check (-h) failed'
+    [[ ${#help} -le 16384 && "$help" == *'-health-loopback'* ]] ||
+        fail 'candidate does not support required -health-loopback isolation'
+    candidate_version=$version
+}
+
+restore_file() {
+    local source=$1 tmp
+    tmp=$(mktemp /usr/local/bin/.xboard-node-test-restore.XXXXXXXX)
+    install -m 0755 -o root -g root -- "$source" "$tmp"
+    mv -T -- "$tmp" "$BINARY"
+}
+
+upgrade_binary() {
+    local source=$1 expected=$2 version
+    unit_contract
+    [[ -f "$BINARY" ]] || fail 'installed test binary missing'
+    is_active || fail 'test service must be active before upgrade'
+    stage_candidate "$source" "$expected"
+    version=$candidate_version
+    write_backup_from "$BINARY"
+    systemctl stop "$SERVICE"
+    mv -T -- "$stage" "$BINARY"; stage=''
+    if ! systemctl start "$SERVICE" || ! is_active || ! health_wait; then
+        systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+        restore_file "$BACKUP_BINARY"
+        systemctl start "$SERVICE" >/dev/null 2>&1 || true
+        if is_active && health_wait; then
+            fail 'upgrade failed health check; previous binary restored and healthy'
+        fi
+        fail 'upgrade failed health check; previous binary restored but service is unhealthy'
+    fi
+    printf 'Upgrade complete and healthy: %s\n' "$version"
+}
+
+rollback_binary() {
+    local current_tmp
+    unit_contract
+    [[ -f "$BINARY" ]] || fail 'installed test binary missing'
+    is_active || fail 'test service must be active before rollback'
+    verify_backup
+    current_tmp=$(mktemp "$BACKUP_DIR/.current.XXXXXXXX")
+    install -m 0600 -o root -g root -- "$BINARY" "$current_tmp"
+    systemctl stop "$SERVICE"
+    restore_file "$BACKUP_BINARY"
+    if ! systemctl start "$SERVICE" || ! is_active || ! health_wait; then
+        systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+        restore_file "$current_tmp"
+        systemctl start "$SERVICE" >/dev/null 2>&1 || true
+        rm -f -- "$current_tmp"
+        if is_active && health_wait; then
+            fail 'rollback candidate failed health check; current binary restored and healthy'
+        fi
+        fail 'rollback candidate failed health check; current binary restored but service is unhealthy'
+    fi
+    write_backup_from "$current_tmp"
+    rm -f -- "$current_tmp"
+    echo 'Rollback complete and healthy; replaced binary retained as the next rollback.'
+}
+
+uninstall_test() {
+    unit_contract
+    systemctl stop "$SERVICE"
+    systemctl disable "$SERVICE"
+    rm -f -- "$BINARY" "$CLI" "$UNIT"
+    systemctl daemon-reload
+    printf 'Test service removed. Preserved %s, %s and %s.\n' "$CONFIG" "$STATE" "$BACKUP_DIR"
+}
+
+[[ $# -gt 0 ]] || usage
+command=$1
+shift
+require_command systemctl
+require_command stat
+
+case "$command" in
+    list)
+        [[ $# == 0 ]] || usage
+        require_command curl
+        show_list
+        ;;
+    status)
+        [[ $# == 0 ]] || usage
+        require_command curl
+        show_status
+        ;;
+    logs)
+        [[ $# == 0 ]] || usage
+        require_command journalctl
+        show_logs
+        ;;
+    start)
+        [[ $# == 0 ]] || usage
+        require_command curl
+        lock_mutation
+        start_service
+        ;;
+    stop)
+        [[ $# == 0 ]] || usage
+        lock_mutation
+        stop_service
+        ;;
+    restart)
+        [[ $# == 0 ]] || usage
+        require_command curl
+        lock_mutation
+        restart_service
+        ;;
+    upgrade)
+        [[ $# == 2 ]] || usage
+        require_command curl
+        require_command sha256sum
+        require_command runuser
+        require_command timeout
+        require_command realpath
+        lock_mutation
+        upgrade_binary "$1" "$2"
+        ;;
+    rollback)
+        [[ $# == 0 ]] || usage
+        require_command curl
+        require_command sha256sum
+        lock_mutation
+        rollback_binary
+        ;;
+    uninstall)
+        [[ $# == 1 && $1 == --confirm ]] || usage
+        lock_mutation
+        uninstall_test
+        ;;
+    *) usage ;;
+esac
