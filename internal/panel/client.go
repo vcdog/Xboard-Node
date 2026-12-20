@@ -344,11 +344,21 @@ func (c *Client) GetMachineNodes() (*MachineNodesResponse, error) {
 // ReportMachineStatus sends machine-level load metrics to the panel.
 // netIn/netOut are bytes/sec; negative values mean "unavailable" (first sample).
 func (c *Client) ReportMachineStatus(cpu float64, mem, swap, disk [2]uint64, netIn, netOut float64) error {
+	return c.ReportMachineStatusWithKernels(cpu, mem, swap, disk, netIn, netOut, nil)
+}
+
+// ReportMachineStatusWithKernels sends machine load and per-node observed
+// kernel runtime state. Keeping ReportMachineStatus as a wrapper preserves
+// callers that do not manage machine-mode node runtimes.
+func (c *Client) ReportMachineStatusWithKernels(cpu float64, mem, swap, disk [2]uint64, netIn, netOut float64, nodeKernels []MachineNodeKernelStatus) error {
 	payload := map[string]interface{}{
 		"cpu":  cpu,
 		"mem":  map[string]interface{}{"total": mem[0], "used": mem[1]},
 		"swap": map[string]interface{}{"total": swap[0], "used": swap[1]},
 		"disk": map[string]interface{}{"total": disk[0], "used": disk[1]},
+	}
+	if nodeKernels != nil {
+		payload["node_kernels"] = nodeKernels
 	}
 	if netIn >= 0 && netOut >= 0 {
 		payload["net"] = map[string]interface{}{"in_speed": netIn, "out_speed": netOut}

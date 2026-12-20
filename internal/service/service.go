@@ -76,6 +76,11 @@ type Service struct {
 
 	// metricsMu: lastUsers, lastConfig, wsClient, wsDisconnectAt (buildMetrics vs main loop).
 	metricsMu sync.RWMutex
+
+	// runtimeObserver is set by machine mode to report observed kernel state.
+	// It is nil for standalone and ordinary single-node operation.
+	runtimeObserver    func(running bool, err error)
+	runtimeConfigGuard func(spec *model.NodeSpec) error
 }
 
 // pullResult carries the outcome of an async pullViaAPI back to the main goroutine.
@@ -136,6 +141,19 @@ func NewWithControlPlane(cfg *config.Config, cp controlplane.ControlPlane) *Serv
 	return newService(cfg, cp)
 }
 
+// SetRuntimeObserver installs an optional observer for actual kernel lifecycle
+// transitions. A successful Start reports running=true; stops and failed
+// starts report running=false.
+func (s *Service) SetRuntimeObserver(observer func(running bool, err error)) {
+	s.runtimeObserver = observer
+}
+
+// SetRuntimeConfigGuard installs an optional machine-mode policy check that
+// runs against every freshly fetched or pushed config before it is applied.
+func (s *Service) SetRuntimeConfigGuard(guard func(spec *model.NodeSpec) error) {
+	s.runtimeConfigGuard = guard
+}
+
 func newService(cfg *config.Config, cp controlplane.ControlPlane) *Service {
 	certMgr := cert.NewManager(cfg.Cert)
 
@@ -179,7 +197,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if err := s.initialSetup(ctx); err != nil {
 		return fmt.Errorf("initial setup: %w", err)
 	}
-	defer s.kernel.Stop()
+	defer s.stopKernel()
 
 	// Set up tickers
 	trackTicker := time.NewTicker(time.Duration(s.cfg.Node.TrackInterval) * time.Second)
@@ -205,6 +223,12 @@ func (s *Service) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			if s.runtimeObserver != nil {
+				// Collect the final partial tracking interval before replacing a Machine node.
+				last, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				s.trackAndEnforce(last)
+				cancel()
+			}
 			s.pushReportSync()
 			return nil
 
@@ -288,7 +312,7 @@ func (s *Service) initialSetup(ctx context.Context) error {
 		}
 		return fmt.Errorf("initial config is nil")
 	}
-	if err := validateNodeRuntime(s.cfg, s.kernel.Protocols(), bootstrap.Config, s.cert.TLSCert()); err != nil {
+	if err := s.validateRuntimeConfig(bootstrap.Config); err != nil {
 		return err
 	}
 
@@ -543,8 +567,8 @@ func (s *Service) handleWSEvent(ctx context.Context, event controlplane.Event) {
 		if newConfigHash == s.lastConfigHash {
 			return
 		}
-		if err := validateNodeRuntime(s.cfg, s.kernel.Protocols(), event.Config, s.cert.TLSCert()); err != nil {
-			nlog.Core().Warn("ws config validation failed, ignoring update", "error", err)
+		if err := s.validateRuntimeConfig(event.Config); err != nil {
+			nlog.Core().Warn("ws config validation failed, ignoring update")
 			return
 		}
 		// Initialize nodeLog on first config
@@ -652,8 +676,8 @@ func (s *Service) applyPullResult(ctx context.Context, result pullResult) {
 	}
 
 	if result.config != nil {
-		if err := validateNodeRuntime(s.cfg, s.kernel.Protocols(), result.config, s.cert.TLSCert()); err != nil {
-			nlog.Core().Warn("runtime config validation failed", "error", err)
+		if err := s.validateRuntimeConfig(result.config); err != nil {
+			nlog.Core().Warn("runtime config validation failed")
 			result.config = nil
 		} else {
 			configChanged = true
@@ -733,8 +757,10 @@ func (s *Service) restoreUserState(users []model.UserSpec, hash string) {
 func (s *Service) startKernel(nc *model.NodeSpec, users []model.UserSpec) bool {
 	if err := s.kernel.Start(nc, users, s.cert.TLSCert()); err != nil {
 		nlog.Core().Error("failed to start kernel", "error", err)
+		s.notifyRuntime(s.kernel.IsRunning(), err)
 		return false
 	}
+	s.notifyRuntime(true, nil)
 
 	s.appliedState.Config = nc
 	s.appliedState.Users = users
@@ -749,6 +775,17 @@ func (s *Service) startKernel(nc *model.NodeSpec, users []model.UserSpec) bool {
 	})
 	s.nodeLog.Info(fmt.Sprintf("started, %d users", len(users)))
 	return true
+}
+
+func (s *Service) stopKernel() {
+	s.kernel.Stop()
+	s.notifyRuntime(false, nil)
+}
+
+func (s *Service) notifyRuntime(running bool, err error) {
+	if s.runtimeObserver != nil {
+		s.runtimeObserver(running, err)
+	}
 }
 
 // ensureRunning starts the kernel if it is not running and there are users +
@@ -912,7 +949,7 @@ func (s *Service) applyChanges(ctx context.Context, configChanged, usersChanged 
 
 	if s.lastConfig == nil || len(s.lastUsers) == 0 {
 		if len(s.lastUsers) == 0 {
-			s.kernel.Stop()
+			s.stopKernel()
 			s.appliedState.Users = nil
 		}
 		return
@@ -1150,6 +1187,16 @@ func (s *Service) reportDevices() {
 }
 
 // ─── Runtime validation ─────────────────────────────────────────────────
+
+func (s *Service) validateRuntimeConfig(spec *model.NodeSpec) error {
+	if err := validateNodeRuntime(s.cfg, s.kernel.Protocols(), spec, s.cert.TLSCert()); err != nil {
+		return err
+	}
+	if s.runtimeConfigGuard != nil {
+		return s.runtimeConfigGuard(spec)
+	}
+	return nil
+}
 
 func validateNodeRuntime(cfg *config.Config, kcfgSupported []string, spec *model.NodeSpec, tls kernel.TLSCert) error {
 	if spec == nil {

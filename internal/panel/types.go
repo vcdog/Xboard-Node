@@ -64,15 +64,27 @@ type Settings struct {
 
 // MachineNode is a single entry returned by GET /api/v2/server/machine/nodes.
 type MachineNode struct {
-	ID   int    `json:"id"`
-	Type string `json:"type"`
-	Name string `json:"name"`
+	ID             int    `json:"id"`
+	Type           string `json:"type"`
+	Name           string `json:"name"`
+	KernelMode     string `json:"kernel_mode,omitempty"`
+	KernelRevision string `json:"kernel_revision,omitempty"`
+}
+
+// MachineNodeKernelStatus describes the observed runtime state of one node.
+// Kernel is intentionally empty until that kernel has actually started.
+type MachineNodeKernelStatus struct {
+	NodeID   int    `json:"node_id"`
+	Kernel   string `json:"kernel"`
+	State    string `json:"state"`
+	Mode     string `json:"mode"`
+	Revision string `json:"revision"`
 }
 
 // MachineNodesResponse is the response from GET /api/v2/server/machine/nodes.
 type MachineNodesResponse struct {
-	Nodes      []MachineNode      `json:"nodes"`
-	BaseConfig MachineBaseConfig  `json:"base_config"`
+	Nodes      []MachineNode     `json:"nodes"`
+	BaseConfig MachineBaseConfig `json:"base_config"`
 }
 
 // MachineBaseConfig holds polling intervals for machine mode.

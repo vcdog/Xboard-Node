@@ -48,6 +48,24 @@ var singboxUnsupportedTransports = map[string]bool{
 	"splithttp": true,
 }
 
+var singboxRequiredProtocols = map[string]bool{
+	"hysteria":  true,
+	"hysteria2": true,
+	"tuic":      true,
+	"naive":     true,
+	"socks":     true,
+	"http":      true,
+	"anytls":    true,
+	"mieru":     true,
+}
+
+var sharedKernelProtocols = map[string]bool{
+	"vmess":       true,
+	"vless":       true,
+	"trojan":      true,
+	"shadowsocks": true,
+}
+
 func validateTransportKernel(network, kernelType string) error {
 	net := strings.ToLower(strings.TrimSpace(network))
 	if kernelType == "singbox" && singboxUnsupportedTransports[net] {
@@ -66,6 +84,74 @@ func ResolveKernelForTransport(network, configuredKernel string) string {
 		return "xray"
 	}
 	return configuredKernel
+}
+
+// ResolveMachineKernel selects the kernel for a machine-managed node. Auto
+// mode follows hard protocol/feature requirements first, then preferences,
+// then the machine's configured default. Explicit modes never silently fall
+// back to a different kernel.
+func ResolveMachineKernel(spec *NodeSpec, mode, configuredKernel string) (string, error) {
+	if spec == nil {
+		return "", fmt.Errorf("node spec is nil")
+	}
+
+	normalizedMode := strings.ToLower(strings.TrimSpace(mode))
+	if normalizedMode == "" {
+		normalizedMode = "auto"
+	}
+	if normalizedMode != "auto" && normalizedMode != "singbox" && normalizedMode != "xray" {
+		return "", fmt.Errorf("unsupported kernel mode %q", mode)
+	}
+
+	defaultKernel, err := normalizeKernelType(configuredKernel)
+	if err != nil {
+		return "", fmt.Errorf("normalize configured kernel: %w", err)
+	}
+
+	protocol := strings.ToLower(strings.TrimSpace(spec.Protocol))
+	required := ""
+	preferred := ""
+	switch {
+	case protocol == "hysteria":
+		// Machine auto mode keeps Hysteria on sing-box. Xray's implementation
+		// only supports Hysteria v2, so that is the sole valid forced exception.
+		if normalizedMode == "auto" {
+			required = "singbox"
+		} else if normalizedMode == "xray" && spec.Version != 2 {
+			return "", fmt.Errorf("kernel mode %q only supports hysteria version 2", normalizedMode)
+		}
+	case singboxRequiredProtocols[protocol]:
+		required = "singbox"
+	case sharedKernelProtocols[protocol]:
+		network := strings.ToLower(strings.TrimSpace(spec.Network))
+		if singboxUnsupportedTransports[network] {
+			required = "xray"
+		}
+		if protocol == "vless" {
+			decryption := strings.ToLower(strings.TrimSpace(spec.Decryption))
+			if decryption != "" && decryption != "none" {
+				required = "xray"
+			} else if required == "" && (spec.TLS == 2 || strings.Contains(strings.ToLower(spec.Flow), "vision")) {
+				preferred = "xray"
+			}
+		}
+	default:
+		return "", fmt.Errorf("protocol %q is not supported by an available kernel", protocol)
+	}
+
+	if normalizedMode != "auto" {
+		if required != "" && normalizedMode != required {
+			return "", fmt.Errorf("kernel mode %q is incompatible with protocol %q requirements (requires %s)", normalizedMode, protocol, required)
+		}
+		return normalizedMode, nil
+	}
+	if required != "" {
+		return required, nil
+	}
+	if preferred != "" {
+		return preferred, nil
+	}
+	return defaultKernel, nil
 }
 
 func normalizeKernelType(value string) (string, error) {

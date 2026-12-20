@@ -240,6 +240,41 @@ func TestPushStatus_Success(t *testing.T) {
 	}
 }
 
+func TestReportMachineStatusWithKernels(t *testing.T) {
+	var received map[string]interface{}
+	ts, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/server/machine/status" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Errorf("decode payload: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	defer ts.Close()
+
+	err := client.ReportMachineStatusWithKernels(
+		12.5,
+		[2]uint64{10, 5}, [2]uint64{4, 2}, [2]uint64{20, 8},
+		100, 200,
+		[]MachineNodeKernelStatus{
+			{NodeID: 3, Kernel: "xray", State: "running", Mode: "auto", Revision: "abc123"},
+			{NodeID: 4, Kernel: "", State: "incompatible", Mode: "singbox", Revision: "def456"},
+		},
+	)
+	if err != nil {
+		t.Fatalf("ReportMachineStatusWithKernels: %v", err)
+	}
+	kernels, ok := received["node_kernels"].([]interface{})
+	if !ok || len(kernels) != 2 {
+		t.Fatalf("node_kernels = %#v", received["node_kernels"])
+	}
+	second := kernels[1].(map[string]interface{})
+	if second["kernel"] != "" || second["state"] != "incompatible" {
+		t.Fatalf("second node kernel status = %#v", second)
+	}
+}
+
 func TestResetETags(t *testing.T) {
 	callCount := 0
 	ts, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {

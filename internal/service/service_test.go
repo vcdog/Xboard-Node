@@ -34,8 +34,8 @@ type fakeKernel struct {
 	deviceLimitFunc func(string) (int, bool)
 }
 
-func (f *fakeKernel) Name() string { return "fake" }
-func (f *fakeKernel) Protocols() []string { return []string{"vless"} }
+func (f *fakeKernel) Name() string                      { return "fake" }
+func (f *fakeKernel) Protocols() []string               { return []string{"vless"} }
 func (f *fakeKernel) Capabilities() kernel.Capabilities { return kernel.Capabilities{} }
 func (f *fakeKernel) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	_, _, _ = nodeConfig, users, tls
@@ -46,7 +46,7 @@ func (f *fakeKernel) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, t
 	f.running = true
 	return nil
 }
-func (f *fakeKernel) Stop() { f.running = false }
+func (f *fakeKernel) Stop()           { f.running = false }
 func (f *fakeKernel) IsRunning() bool { return f.running }
 func (f *fakeKernel) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	_, _, _ = nodeConfig, users, tls
@@ -92,9 +92,9 @@ func (f *fakeKernel) CloseUserConnections(ctx context.Context, uuid string) erro
 	return nil
 }
 func (f *fakeKernel) SetSpeedLimitFunc(fn func(uuid string) *rate.Limiter) { f.speedLimitFunc = fn }
-func (f *fakeKernel) SetDeviceLimitFunc(fn func(uuid string) (int, bool)) { f.deviceLimitFunc = fn }
-func (f *fakeKernel) UpdateGlobalDevices(users map[int][]string) { _ = users }
-func (f *fakeKernel) ClearGlobalDevices() {}
+func (f *fakeKernel) SetDeviceLimitFunc(fn func(uuid string) (int, bool))  { f.deviceLimitFunc = fn }
+func (f *fakeKernel) UpdateGlobalDevices(users map[int][]string)           { _ = users }
+func (f *fakeKernel) ClearGlobalDevices()                                  {}
 
 func newTestService(k *fakeKernel) *Service {
 	sharedLimiter := limiter.New()
@@ -198,6 +198,36 @@ func TestApplyUserDeltaAddPreparesLimiterBeforeKernelUpdate(t *testing.T) {
 	}
 }
 
+func TestRuntimeObserverTracksSuccessfulStartStopAndFailure(t *testing.T) {
+	type observed struct {
+		running bool
+		err     error
+	}
+
+	k := &fakeKernel{}
+	s := newTestService(k)
+	var states []observed
+	s.SetRuntimeObserver(func(running bool, err error) {
+		states = append(states, observed{running: running, err: err})
+	})
+	if !s.startKernel(&model.NodeSpec{Protocol: "vless"}, []model.UserSpec{{ID: 1, UUID: "u"}}) {
+		t.Fatal("startKernel() = false, want true")
+	}
+	s.stopKernel()
+	if len(states) != 2 || !states[0].running || states[0].err != nil || states[1].running || states[1].err != nil {
+		t.Fatalf("successful lifecycle states = %#v", states)
+	}
+
+	startErr := errors.New("start failed")
+	k.startErr = startErr
+	states = nil
+	if s.startKernel(&model.NodeSpec{Protocol: "vless"}, []model.UserSpec{{ID: 1, UUID: "u"}}) {
+		t.Fatal("startKernel() = true, want false")
+	}
+	if len(states) != 1 || states[0].running || !errors.Is(states[0].err, startErr) {
+		t.Fatalf("failed lifecycle states = %#v", states)
+	}
+}
 
 func TestValidateNodeRuntimeRejectsUnsupportedDNSProvider(t *testing.T) {
 	cfg := &config.Config{Kernel: config.KernelConfig{Type: "singbox"}}
