@@ -86,3 +86,30 @@ func TestInventoryListenerEvidenceValidation(t *testing.T) {
 		t.Fatal("duplicate retired node accepted")
 	}
 }
+
+func TestMachineRuntimeBuildObservation(t *testing.T) {
+	want := RuntimeBuild{Tag: "m6.9-uat-r5-rc3", Node: strings.Repeat("a", 40), Core: strings.Repeat("b", 40)}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Build *RuntimeBuild `json:"runtime_build"`
+		}
+		if json.NewDecoder(r.Body).Decode(&q) != nil || q.Build == nil || *q.Build != want {
+			t.Error("runtime build observation missing")
+		}
+		w.Write([]byte(`{"scope_id":7,"kind":"machine","native_machine_id":8,"nodes":[11]}`))
+	}))
+	defer srv.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	c, e := NewMachineControlClientWithRoots(srv.URL, strings.Repeat("a", 64), 7, roots)
+	if e != nil {
+		t.Fatal(e)
+	}
+	updated := c.WithRuntimeBuild(want)
+	if c.runtimeBuild != nil {
+		t.Fatal("client mutated")
+	}
+	if ids, _, e := updated.MachineInventoryWithFaults(context.Background(), 8, nil, nil); e != nil || len(ids) != 1 {
+		t.Fatal(ids, e)
+	}
+}

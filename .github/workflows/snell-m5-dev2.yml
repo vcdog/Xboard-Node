@@ -3,10 +3,16 @@ on:
   push:
     branches: ["feature/snell-m5-dev2", "feature/snell-m53-native-compat", "feature/snell-m6-productization", "feature/snell-m69-r2-recovery", "feature/snell-m69-r4-maintenance"]
   workflow_dispatch:
+    inputs:
+      candidate_tag:
+        description: "Publish an immutable test candidate, leave empty for existing checks"
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
   control-contract:
+    if: github.event.inputs.candidate_tag == ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +37,7 @@ jobs:
           XSE_CI_ENOSPC_DIR="$mount_dir" go test -race -count=1 -v -run '^TestM53ActualENOSPC$' ./internal/snell
 
   native-regression:
+    if: github.event.inputs.candidate_tag == ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -105,3 +112,36 @@ jobs:
             exit 1
           fi
           gh release create "$tag" "$RUNNER_TEMP/xboard-node-snell-linux-amd64.zip" "$RUNNER_TEMP/xboard-node-snell-linux-arm64.zip" --target "$GITHUB_SHA" --title "M6.9 UAT candidate R2.5.3" --notes "Isolated UAT candidate only. Not production-ready. Node commit: $GITHUB_SHA. ARM64 is cross-build verified only." --prerelease
+
+  approved-candidate:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.candidate_tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: vcdog/sing-box
+          ref: c912a5b0f1ec67ac455d1b4e7bd766c0b18a02b8
+          path: candidate-core
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+      - name: Build and test exact-source candidate
+        env:
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
+        run: bash scripts/build-approved-candidate.sh "$CANDIDATE_TAG" candidate-core "$RUNNER_TEMP/approved"
+      - name: Publish immutable prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$CANDIDATE_TAG" >/dev/null 2>&1; then echo 'Refusing to replace an existing release';exit 3;fi
+          gh release create "$CANDIDATE_TAG" "$RUNNER_TEMP/approved/"*.zip "$RUNNER_TEMP/approved/SHA256SUMS.txt" --target "$GITHUB_SHA" --prerelease --title "Snell test candidate $CANDIDATE_TAG" --notes "Exact Node $GITHUB_SHA and Core c912a5b0f1ec67ac455d1b4e7bd766c0b18a02b8. Includes receipt capacity recovery and runtime build observations. Linux amd64 runtime tested. ARM64 cross-build only. Test environment candidate."

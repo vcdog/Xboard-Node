@@ -38,6 +38,7 @@ type ControlClient struct {
  networkShadow *ShadowTLSNetwork // fixed operator-selected TLS backend
  shadowLab *ShadowTLSLab // explicit local fixture ports
  runtimeObserver func(RuntimeObservation) // optional, diagnostic only
+ runtimeBuild *RuntimeBuild // advisory version observation, never authorization
  settlementObserver func(string) // optional allowlisted settlement lifecycle events
 }
 

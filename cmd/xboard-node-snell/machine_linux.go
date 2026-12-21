@@ -167,7 +167,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
  wanted:=map[int64]bool{}
  for{
   stopped:=confirmedStoppedListeners(pendingListeners,wanted,children,faults)
-  ids,retired,e:=client.MachineInventoryWithFaults(ctx,c.NativeMachineID,stopped,faults.diagnostics())
+  ids,retired,e:=client.WithRuntimeBuild(snell.RuntimeBuild{Tag:buildReleaseTag,Node:buildRevision,Core:buildCoreRevision}).MachineInventoryWithFaults(ctx,c.NativeMachineID,stopped,faults.diagnostics())
   if ctx.Err()!=nil{return nil}
   if e!=nil{
    // Transport or malformed inventory is not authorization. Existing

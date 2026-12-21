@@ -35,6 +35,19 @@ func (c *ControlClient) MachineInventoryWithListenerEvidence(ctx context.Context
 	return c.MachineInventoryWithFaults(ctx, machineID, stopped, nil)
 }
 
+// RuntimeBuild identifies the independently built candidate reported by Machine.
+type RuntimeBuild struct {
+	Tag  string `json:"tag"`
+	Node string `json:"node"`
+	Core string `json:"core"`
+}
+
+func (c *ControlClient) WithRuntimeBuild(v RuntimeBuild) *ControlClient {
+	clone := *c
+	clone.runtimeBuild = &v
+	return &clone
+}
+
 // MachineFault carries no raw child error, credentials or accounting data.
 type MachineFault struct {
 	NodeID int64  `json:"node_id"`
@@ -50,9 +63,10 @@ func (c *ControlClient) MachineInventoryWithFaults(ctx context.Context, machineI
 		NetworkContract  int               `json:"network_contract,omitempty"`
 		NetworkShadow    *ShadowTLSNetwork `json:"network_shadowtls,omitempty"`
 		ListenerProbe    int               `json:"listener_probe"`
+		Build            *RuntimeBuild     `json:"runtime_build,omitempty"`
 		Faults           []MachineFault    `json:"settlement_faults,omitempty"`
 		StoppedListeners []RetiredListener `json:"stopped_listeners,omitempty"`
-	}{c.shadowLab, c.NetworkContract(), c.networkShadow, 1, faults, validStoppedListeners(stopped)}
+	}{c.shadowLab, c.NetworkContract(), c.networkShadow, 1, c.runtimeBuild, faults, validStoppedListeners(stopped)}
 	var reply machineListenerInventoryReply
 	if e := c.post(ctx, "inventory", request, &reply); e != nil {
 		return nil, nil, e

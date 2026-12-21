@@ -21,6 +21,8 @@ import (
 )
 
 var buildRevision="development"
+var buildCoreRevision="unknown"
+var buildReleaseTag="unreleased"
 
 func onlyCanceled(err error)bool{
  if err==nil{return false}
