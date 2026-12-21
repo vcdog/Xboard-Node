@@ -23,7 +23,13 @@ import (
 const transientExit = 75
 
 func transientOnly(err error) bool {
-	if !errors.Is(err, snell.ErrSettlementTransient) {
+	return settlementOnly(err, snell.ErrSettlementTransient)
+}
+
+const capacityExit = 77
+
+func settlementOnly(err, target error) bool {
+	if !errors.Is(err, target) {
 		return false
 	}
 	var safe func(error) bool
@@ -39,14 +45,14 @@ func transientOnly(err error) bool {
 		if next := errors.Unwrap(e); next != nil {
 			return safe(next)
 		}
-		return e == snell.ErrSettlementTransient || e == context.Canceled
+		return e == target || e == context.Canceled
 	}
 	return safe(err)
 }
 
 func settlementEvent(event string) bool {
 	switch event {
-	case "retry_transport", "retry_http", "recovered", "exhausted", "rejected":
+	case "capacity_507", "retry_transport", "retry_http", "recovered", "exhausted", "rejected":
 		return true
 	}
 	return false
@@ -84,13 +90,14 @@ func (d *childDiagnostic) Write(p []byte) (int, error) {
 }
 
 type nodeFault struct {
+	reason   string
 	attempts int
 	retryAt  time.Time // zero means review required
 }
 type machineFaults map[int64]nodeFault
 
 func (f machineFaults) isolate(id int64, reason string, out io.Writer) {
-	f[id] = nodeFault{}
+	f[id] = nodeFault{reason: reason}
 	fmt.Fprintf(out, "machine node %d isolated reason=%s review_required\n", id, reason)
 }
 
@@ -100,6 +107,18 @@ func (f machineFaults) isolate(id int64, reason string, out io.Writer) {
 func (f machineFaults) exited(child *machineChild, out io.Writer) {
 	id := child.id
 	var exit *exec.ExitError
+	if errors.As(child.err, &exit) && exit.ExitCode() == capacityExit {
+		// Every retry still needs current admission, a trusted checkpoint and
+		// the exclusive writer lock. Never mint a replacement report ID.
+		attempt := min(child.attempts+1, 5)
+		if !child.started.IsZero() && time.Since(child.started) >= 10*time.Minute {
+			attempt = 1
+		}
+		delay := time.Duration(attempt) * time.Minute
+		f[id] = nodeFault{attempts: attempt, retryAt: time.Now().Add(delay), reason: "capacity_507"}
+		fmt.Fprintf(out, "machine node %d settlement capacity_507 backoff=%s\n", id, delay)
+		return
+	}
 	if !errors.As(child.err, &exit) || exit.ExitCode() != transientExit {
 		reason := "process_exit"
 		if exit != nil && exit.ExitCode() == invalidSettlementExit {
@@ -118,7 +137,7 @@ func (f machineFaults) exited(child *machineChild, out io.Writer) {
 		return
 	}
 	delay := time.Duration(1<<(attempts-1)) * 5 * time.Second
-	f[id] = nodeFault{attempts, time.Now().Add(delay)}
+	f[id] = nodeFault{reason: "retry", attempts: attempts, retryAt: time.Now().Add(delay)}
 	fmt.Fprintf(out, "machine node %d settlement deferred attempt=%d backoff=%s\n", id, attempts, delay)
 }
 
@@ -136,4 +155,20 @@ func recoveryCheckpointSafe(c settings, id int64, pending bool) bool {
 	}
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	return err == nil && strings.TrimSpace(string(boot)) == state.BootID
+}
+
+func (f machineFaults) diagnostics() []snell.MachineFault {
+	var rows []snell.MachineFault
+	for id, fault := range f {
+		if len(rows) >= snell.MaxMachineNodes {
+			break
+		}
+		code := "isolated"
+		switch fault.reason {
+		case "settlement_rejected", "capacity_507", "retry", "retry_limit", "unsafe_checkpoint":
+			code = fault.reason
+		}
+		rows = append(rows, snell.MachineFault{NodeID: id, Reason: code})
+	}
+	return rows
 }

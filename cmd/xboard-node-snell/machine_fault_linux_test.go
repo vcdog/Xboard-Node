@@ -64,3 +64,21 @@ func TestMachineRecoveryClassification(t *testing.T) {
 		t.Fatal("missing checkpoint allowed restart")
 	}
 }
+
+func TestCapacityBackoffAndDiagnostics(t *testing.T) {
+	f := machineFaults{}
+	c := &machineChild{id: 11, err: exec.Command("/bin/sh", "-c", "exit 77").Run()}
+	for i := 1; i <= 7; i++ {
+		start := time.Now()
+		f.exited(c, io.Discard)
+		fault := f[11]
+		delay := time.Duration(min(i, 5)) * time.Minute
+		if fault.retryAt.Before(start.Add(delay)) || fault.retryAt.After(time.Now().Add(delay)) || f.diagnostics()[0].Reason != "capacity_507" {
+			t.Fatal("backoff or diagnostics")
+		}
+		c.attempts = fault.attempts
+	}
+	if settlementOnly(errors.Join(snell.ErrSettlementCapacity, snell.ErrSettlementInvalid), snell.ErrSettlementCapacity) {
+		t.Fatal("mixed failure")
+	}
+}

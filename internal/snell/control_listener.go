@@ -32,6 +32,16 @@ type machineListenerInventoryReply struct {
 // listener challenges. MachineInventory deliberately retains its legacy wire
 // contract for xbctl and other callers.
 func (c *ControlClient) MachineInventoryWithListenerEvidence(ctx context.Context, machineID int64, stopped []RetiredListener) ([]int64, []RetiredListener, error) {
+	return c.MachineInventoryWithFaults(ctx, machineID, stopped, nil)
+}
+
+// MachineFault carries no raw child error, credentials or accounting data.
+type MachineFault struct {
+	NodeID int64  `json:"node_id"`
+	Reason string `json:"reason"`
+}
+
+func (c *ControlClient) MachineInventoryWithFaults(ctx context.Context, machineID int64, stopped []RetiredListener, faults []MachineFault) ([]int64, []RetiredListener, error) {
 	if c.nodeID != 0 || machineID <= 0 {
 		return nil, nil, errors.New("snell: invalid machine inventory client")
 	}
@@ -40,8 +50,9 @@ func (c *ControlClient) MachineInventoryWithListenerEvidence(ctx context.Context
 		NetworkContract  int               `json:"network_contract,omitempty"`
 		NetworkShadow    *ShadowTLSNetwork `json:"network_shadowtls,omitempty"`
 		ListenerProbe    int               `json:"listener_probe"`
+		Faults           []MachineFault    `json:"settlement_faults,omitempty"`
 		StoppedListeners []RetiredListener `json:"stopped_listeners,omitempty"`
-	}{c.shadowLab, c.NetworkContract(), c.networkShadow, 1, validStoppedListeners(stopped)}
+	}{c.shadowLab, c.NetworkContract(), c.networkShadow, 1, faults, validStoppedListeners(stopped)}
 	var reply machineListenerInventoryReply
 	if e := c.post(ctx, "inventory", request, &reply); e != nil {
 		return nil, nil, e

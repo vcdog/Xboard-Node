@@ -304,7 +304,7 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
   if len(args)<2{return invalid()}
   group,op:=args[0],args[1];rest:=args[2:];var id int64
   switch{
-  case group=="instance"&&op=="list",group=="billing"&&(op=="status"||op=="pending"),group=="recovery"&&(op=="status"||op=="check"):
+  case group=="instance"&&op=="list",group=="billing"&&(op=="status"||op=="pending"),group=="recovery"&&(op=="status"||op=="check"||op=="replay"):
   case group=="instance"&&op=="get",group=="billing"&&op=="inspect":
    if len(rest)==0{return invalid()};var e error;id,e=parsePositive(rest[0]);if e!=nil{return invalid()};rest=rest[1:]
   default:return invalid()

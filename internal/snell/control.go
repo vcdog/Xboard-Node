@@ -147,6 +147,7 @@ func(c *ControlClient) postResponseData(ctx context.Context,path string,data []b
  }
  defer res.Body.Close()
  if res.StatusCode!=http.StatusOK{
+  if path=="settle"&&res.StatusCode==http.StatusInsufficientStorage{return nil,ErrSettlementCapacity}
   if path=="settle"&&temporarySettlementStatus(res.StatusCode){return nil,settlementRetryableError{"retry_http"}}
   switch res.StatusCode{case 401,403,404,409:return nil,ErrControlDenied}
   if path=="settle"{return nil,ErrSettlementInvalid}

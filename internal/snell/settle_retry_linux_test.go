@@ -185,3 +185,44 @@ func TestSettlementRejectedOrInvalidDoesNotRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestSettlementCapacityReopensSameFIFO(t *testing.T) {
+	var attempts atomic.Int32
+	var original []byte
+	c, _ := testControl(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if attempts.Add(1) == 1 {
+			original = raw
+			w.WriteHeader(507)
+			return
+		}
+		if !bytes.Equal(raw, original) {
+			t.Error("changed report on recovery")
+		}
+		var report TrafficReport
+		if json.Unmarshal(raw, &report) != nil {
+			t.Error("report")
+			return
+		}
+		digest, _ := ReceiptDigest(report)
+		json.NewEncoder(w).Encode(Receipt{NodeID: report.NodeID, ReportID: report.ReportID, Digest: digest, Status: "duplicate", Charged: true})
+	}))
+	var events []string
+	c = c.BillingPreview().WithSettlementObserver(func(event string) { events = append(events, event) })
+	a := stagedSettlementReporter(t, c)
+	err := a.DrainSettlement(context.Background())
+	if !errors.Is(err, ErrSettlementCapacity) || attempts.Load() != 1 || len(a.state.Pending) != 1 || strings.Join(events, ",") != "capacity_507" {
+		t.Fatal("capacity must preserve head", err, events)
+	}
+	if err = a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenAccountingReporter(c, a.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err = b.BeginSettlement(context.Background()); err != nil || attempts.Load() != 2 || len(b.state.Pending) != 0 {
+		t.Fatal("failed recover", err)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"time"
 )
 
+var ErrSettlementCapacity = errors.New("snell: settlement capacity exhausted")
 var ErrSettlementTransient = errors.New("snell: settlement transient failure")
 var ErrSettlementInvalid = errors.New("snell: invalid settlement response")
 
@@ -25,7 +26,7 @@ func (settlementRetryableError) Error() string { return "snell: temporary settle
 
 func (c *ControlClient) observeSettlement(event string) {
 	switch event {
-	case "retry_transport", "retry_http", "recovered", "exhausted", "rejected":
+	case "capacity_507", "retry_transport", "retry_http", "recovered", "exhausted", "rejected":
 	default:
 		return
 	}
@@ -113,6 +114,12 @@ func (c *ControlClient) reportSettlementRetry(ctx context.Context, r TrafficRepo
 		}
 		if ctx.Err() != nil {
 			return Receipt{}, ctx.Err()
+		}
+		// Capacity needs an archive, not immediate retries. Keep the durable
+		// head intact and let the Machine supervisor schedule a slow retry.
+		if errors.Is(attemptErr, ErrSettlementCapacity) {
+			c.observeSettlement("capacity_507")
+			return Receipt{}, ErrSettlementCapacity
 		}
 		var retryable settlementRetryableError
 		if !errors.As(attemptErr, &retryable) {

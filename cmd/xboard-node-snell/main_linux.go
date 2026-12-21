@@ -71,6 +71,7 @@ func command(args []string,out,stderr io.Writer)int{
  if e!=nil&&!(ctx.Err()!=nil&&onlyCanceled(e)){
   // Do not print arbitrary kernel / HTTP / persisted-state errors containing
   // client credentials. An unsuccessful stop is never reported as clean.
+  if ctx.Err()==nil&&settlementOnly(e,snell.ErrSettlementCapacity){return capacityExit}
   if ctx.Err()==nil&&transientOnly(e){return transientExit}
   if errors.Is(e,snell.ErrSettlementInvalid)||errors.Is(e,snell.ErrControlDenied){return invalidSettlementExit}
   fmt.Fprintln(stderr,"Snell runtime failed; retain accounting state and inspect panel evidence before restart")
