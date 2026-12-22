@@ -166,7 +166,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
  var pendingListeners []snell.RetiredListener
  wanted:=map[int64]bool{}
  for{
-  stopped:=confirmedStoppedListeners(pendingListeners,wanted,children,faults)
+  stopped:=confirmedMachineListeners(c,pendingListeners,wanted,children,faults)
   ids,retired,e:=client.WithRuntimeBuild(snell.RuntimeBuild{Tag:buildReleaseTag,Node:buildRevision,Core:buildCoreRevision}).MachineInventoryWithFaults(ctx,c.NativeMachineID,stopped,faults.diagnostics())
   if ctx.Err()!=nil{return nil}
   if e!=nil{
@@ -205,7 +205,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
    }
    // Answer a challenge only after reconciliation, and recheck kernel socket
    // state immediately before the next poll sends it.
-   pendingListeners=confirmedStoppedListeners(retired,wanted,children,faults)
+   pendingListeners=confirmedMachineListeners(c,retired,wanted,children,faults)
   }
   // Diagnostic reporting is bounded and never decides admission or accounting.
   if e==nil{sampler.report(ctx,c,client,children)}

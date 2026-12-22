@@ -12,10 +12,13 @@ const MaxRetiredListeners = 64
 // retired Snell port is no longer owned by a local TCP or UDP socket. The
 // challenge is opaque and must be returned unchanged.
 type RetiredListener struct {
-	NodeID    int64  `json:"node_id"`
-	Port      int    `json:"port"`
-	Revision  int64  `json:"revision"`
-	Challenge string `json:"challenge"`
+	RequireDrained bool   `json:"require_drained,omitempty"`
+	ExpectedUnused bool   `json:"expected_unused,omitempty"`
+	Drained        bool   `json:"drained,omitempty"`
+	NodeID         int64  `json:"node_id"`
+	Port           int    `json:"port"`
+	Revision       int64  `json:"revision"`
+	Challenge      string `json:"challenge"`
 }
 
 type machineListenerInventoryReply struct {
@@ -137,5 +140,5 @@ func decodeRetiredListeners(raw json.RawMessage) ([]RetiredListener, bool) {
 }
 
 func validRetiredListener(v RetiredListener) bool {
-	return v.NodeID > 0 && v.Port > 0 && v.Port <= 65535 && v.Revision > 0 && controlTokenPattern.MatchString(v.Challenge)
+	return (!v.ExpectedUnused || v.RequireDrained) && (!v.Drained || v.RequireDrained) && v.NodeID > 0 && v.Port > 0 && v.Port <= 65535 && v.Revision > 0 && controlTokenPattern.MatchString(v.Challenge)
 }
