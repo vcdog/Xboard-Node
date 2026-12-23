@@ -1,0 +1,46 @@
+name: Publish pinned Snell detach UAT1
+on:
+  push:
+    branches: [release/snell-detach-uat1]
+permissions:
+  contents: read
+env:
+  NODE_COMMIT: 0dfb4b1ec2afbc16e8f4e1220abb7733395d2e12
+jobs:
+  approved-candidate:
+    if: github.repository == 'vcdog/Xboard-Node'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0dfb4b1ec2afbc16e8f4e1220abb7733395d2e12
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: vcdog/sing-box
+          ref: c912a5b0f1ec67ac455d1b4e7bd766c0b18a02b8
+          path: candidate-core
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+      - name: Build and test exact-source candidate
+        env:
+          CANDIDATE_TAG: m6.9-uat-r5-detach-uat1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NODE_COMMIT"
+          test "$(git rev-parse "refs/tags/$CANDIDATE_TAG^{commit}")" = "$NODE_COMMIT"
+          bash scripts/build-approved-candidate.sh "$CANDIDATE_TAG" candidate-core "$RUNNER_TEMP/approved"
+      - name: Publish immutable prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_TAG: m6.9-uat-r5-detach-uat1
+        run: |
+          set -euo pipefail
+          if gh release view "$CANDIDATE_TAG" >/dev/null 2>&1; then echo 'Refusing to replace an existing release';exit 3;fi
+          gh release create "$CANDIDATE_TAG" --verify-tag "$RUNNER_TEMP/approved/"*.zip "$RUNNER_TEMP/approved/SHA256SUMS.txt" --target "$NODE_COMMIT" --prerelease --title "Snell test candidate $CANDIDATE_TAG" --notes "Exact Node $NODE_COMMIT and Core c912a5b0f1ec67ac455d1b4e7bd766c0b18a02b8. Includes drained checkpoint proofs for safe Snell node detach. Linux amd64 runtime tested. ARM64 cross-build only. Test environment candidate."
