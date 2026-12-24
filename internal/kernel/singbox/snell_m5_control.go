@@ -81,7 +81,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   if snapshot.NetworkSubscriptionReady{
    ids:=make([]int64,0,len(snapshot.Users));if s.IsRunning(){for _,u:=range snapshot.Users{ids=append(ids,u.ID)}}
    readyCtx,cancel:=context.WithTimeout(ctx,2*time.Second)
-   if client.NetworkReady(readyCtx,snapshot.Nonce,ids)==nil{networkNonce=snapshot.Nonce};cancel()
+   if client.NetworkReadyWithUDP(readyCtx,snapshot.Nonce,ids,snapshot.UDPRelay)==nil{networkNonce=snapshot.Nonce};cancel()
   }
   if snapshot.ShadowTLSSubscriptionReady&&snapshot.ShadowTLS!=nil&&snapshot.TransportGeneration!=nil{
    ids:=make([]int64,0,len(snapshot.Users));if s.IsRunning(){for _,u:=range snapshot.Users{ids=append(ids,u.ID)}}
@@ -110,6 +110,7 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
    next.SnellPreview.Ingress=&model.SnellIngressPreviewSpec{ListenIP:ingress.ListenIP,SourceIP:ingress.SourceIP,TargetPort:ingress.TargetPort}
   }
   if client.NetworkListenIP()!=""{next.ListenIP=client.NetworkListenIP();next.SnellPreview.NetworkMode=true}
+  if next.SnellPreview.NetworkMode{next.SnellPreview.EnableUDP=snapshot.UDPRelay}
   if snapshot.TransportGeneration!=nil{g:=*snapshot.TransportGeneration;next.SnellPreview.TransportGeneration=&g}
   effectiveShadow:=shadow
   if snapshot.ShadowTLS!=nil{
@@ -122,7 +123,15 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
    if e:=effectiveShadow.ValidateNode(snapshot.Port,snapshot.DerivationKey);e!=nil{return e}
    next.SnellPreview.ShadowTLS=&model.SnellShadowTLSPreviewSpec{Password:effectiveShadow.Password,HandshakePort:effectiveShadow.HandshakePort,TargetPort:effectiveShadow.TargetPort,Network:effectiveShadow.Network,SNI:effectiveShadow.SNI}
   }
-  if spec!=nil&&!reflect.DeepEqual(spec,next){return errors.New("snell: preview config changed; restart required")}
+  if spec!=nil {
+   // Managed UDP changes are live policy updates on the existing tracker.
+   // All other listener changes continue to require a controlled restart.
+   comparable:=*next
+   policy:=*next.SnellPreview
+   comparable.SnellPreview=&policy
+   if next.SnellPreview.NetworkMode { policy.EnableUDP=spec.SnellPreview.EnableUDP }
+   if !reflect.DeepEqual(spec,&comparable){return errors.New("snell: preview config changed; restart required")}
+  }
   if beforeApply!=nil{if e:=beforeApply(&snapshot);e!=nil{return e}}
   if !time.Now().Before(snapshot.Deadline){return errors.New("snell: snapshot expired before apply")}
   users:=make([]model.UserSpec,0,len(snapshot.Users))
@@ -153,6 +162,14 @@ func(s *SingBox) runM5Control(ctx context.Context,client *snellcfg.ControlClient
   present:=map[int]bool{};for _,u:=range effective{present[u.ID]=true}
   for _,u:=range prior{if !present[u.ID]{union=append(union,u)}}
   limits.UpdateUsers(union);speed.UpdateBuckets()
+  if s.IsRunning()&&spec!=nil&&next.SnellPreview.NetworkMode&&spec.SnellPreview.EnableUDP!=next.SnellPreview.EnableUDP {
+   s.mu.RLock()
+   tracker:=s.connTracker
+   s.mu.RUnlock()
+   if tracker==nil{return errors.New("snell: UDP tracker unavailable")}
+   tracker.setSnellUDP(next.SnellPreview.EnableUDP)
+   spec=next
+  }
   if !s.IsRunning(){
    if len(users)==0{return applied(snapshot)}
    if e:=s.Start(next,users,kernel.TLSCert{});e!=nil{return e}

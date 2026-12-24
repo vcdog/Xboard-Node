@@ -36,7 +36,7 @@ func snellPreviewConfig(n *model.NodeSpec, users []model.UserSpec) (snellcfg.PSK
 			return snellcfg.PSKInbound{},errors.New("snell: invalid restricted private ingress")
 		}
 	}
-	if n.SnellPreview.Obfs!=""&&n.SnellPreview.EnableUDP {return snellcfg.PSKInbound{},errors.New("snell: managed HTTP obfs is TCP-only")}
+	if n.SnellPreview.Obfs!=""&&n.SnellPreview.EnableUDP&&!n.SnellPreview.NetworkMode {return snellcfg.PSKInbound{},errors.New("snell: managed HTTP obfs is TCP-only")}
 	if p:=n.SnellPreview.ShadowTLS;p!=nil{
 		if n.Version==4||n.SnellPreview.Obfs!="" {return snellcfg.PSKInbound{},errors.New("snell: incompatible ShadowTLS transport")}
 		c:=snellcfg.ShadowTLSConfig{Password:p.Password,HandshakePort:p.HandshakePort,TargetPort:p.TargetPort,Network:p.Network,SNI:p.SNI}
@@ -126,6 +126,7 @@ func (s *SingBox) startSnellPreviewLocked(n *model.NodeSpec, users []model.UserS
 	if err != nil { cancel(); return fmt.Errorf("create snell preview: %w",err) }
 	ct := NewConnTracker(0)
 	ct.snellUDPEnabled.Store(n.SnellPreview.EnableUDP)
+	ct.snellUDPPublicOnly = n.SnellPreview.NetworkMode
 	ct.snellQuotaRequired.Store(n.SnellPreview.QuotaReservation)
 	if err=ct.installSnellQuotaUsers(users);err!=nil{_ = instance.Close();cancel();return err}
 	ct.SetUserMap(buildSnellUserMap(users))

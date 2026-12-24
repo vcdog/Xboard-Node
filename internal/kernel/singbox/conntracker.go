@@ -132,7 +132,10 @@ type ConnTracker struct {
 	connMap map[string]net.Conn // connID → conn (only for force-close support)
 
 	idCounter atomic.Int64
-	snellUDPEnabled atomic.Bool // local-only M4 preview gate
+	snellUDPEnabled atomic.Bool
+	snellUDPMu sync.Mutex
+	snellUDPSessions map[*snellCountedPacket]struct{}
+	snellUDPPublicOnly bool
 	snellQuotaRequired atomic.Bool // immutable during this tracker lifetime
 
 	// speedLimitFunc resolves a user UUID to a *rate.Limiter.
