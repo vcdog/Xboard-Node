@@ -77,7 +77,11 @@ func TestHASixteenNodeWire(t *testing.T){
 }
 func TestHAWithdrawnReplayWire(t *testing.T){runMachineScenario(t,true,0,2,true)}
 func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int,withdraw bool){
- expanded:=count>2
+ runSupervisorScenario(t,inject,outage,count,withdraw,false)
+}
+func TestHASupervisorKillWire(t *testing.T){runSupervisorScenario(t,false,0,2,false,true)}
+func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count int,withdraw,crash bool){
+ expanded:=count>2||crash
  members:=make([]int64,count)
  for i:=range members{members[i]=11+int64(i)}
  binary:=os.Getenv("XSE_M6_TEST_BINARY")
@@ -157,6 +161,11 @@ func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int
     // Commit once, then lose the initial ACK and both in-process retries.
     if withdraw&&attempts==3{inventory=[]int64{12}}
     if attempts<=3{w.WriteHeader(503);return}
+    if withdraw&&attempts==4{
+     mu.Unlock()
+     assertReplayOwnership(t,c)
+     mu.Lock()
+    }
     if attempts==4&&status!="duplicate"{t.Error("restart changed report identity")}
     if attempts>4{digest=strings.Repeat("0",64)} // authenticated but invalid ACK
    }
@@ -205,6 +214,40 @@ func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int
  }
  healthy:=func(){for _,id:=range members[1:]{wire(id)}}
  wire(11);healthy()
+ if crash{
+  if err:=cmd.Process.Kill();err!=nil{t.Fatal(err)}
+  err:=<-done;stopped=true
+  if err==nil||cmd.ProcessState.Sys().(syscall.WaitStatus).Signal()!=syscall.SIGKILL{t.Fatal("supervisor survived")}
+  deadline:=time.Now().Add(30*time.Second)
+  for _,id:=range members{
+   dir:=filepath.Join(c.StateDir,fmt.Sprintf("node-%d",id))
+   lock,err:=os.OpenFile(filepath.Join(dir,".accounting.lock"),os.O_RDWR,0)
+   if err!=nil{t.Fatal(err)}
+   defer lock.Close()
+   for {
+    data,err:=os.ReadFile(fmt.Sprintf("/proc/%d/status",firstPID[id]))
+    dead:=os.IsNotExist(err)||bytes.Contains(data,[]byte("State:\tZ"))
+    if dead&&syscall.Flock(int(lock.Fd()),syscall.LOCK_EX|syscall.LOCK_NB)==nil{break}
+    if time.Now().After(deadline){t.Fatal("orphan process or accounting writer",id)}
+    time.Sleep(50*time.Millisecond)
+   }
+   if conn,err:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[id])),time.Second);err==nil{conn.Close();t.Fatal("orphan listener",id)}
+   summary,err:=machineRecoverySummary(dir,c.PanelURL,c.ScopeID,id)
+   if err!=nil||summary.Phase!="clean"||summary.PendingReports!=0{t.Fatal("missing final proof",id,err)}
+   if err=lock.Close();err!=nil{t.Fatal(err)}
+  }
+  marker:=filepath.Join(c.StateDir,machineMarker)
+  before,err:=os.ReadFile(marker);if err!=nil{t.Fatal(err)}
+  retryCtx,stop:=context.WithTimeout(ctx,5*time.Second);defer stop()
+  retry:=exec.CommandContext(retryCtx,binary,"machine-run","--config",path)
+  if err=retry.Run();err==nil||retryCtx.Err()!=nil{t.Fatal("restart not promptly rejected")}
+  after,err:=os.ReadFile(marker)
+  if err!=nil||!bytes.Equal(before,after){t.Fatal("global evidence changed")}
+  mu.Lock();defer mu.Unlock()
+  for _,id:=range members{if totals[id]!=[2]int64{4,4}{t.Fatal("final debit mismatch",id)}}
+  t.Log("SIGKILL: both children exited, writers released, listeners closed, final debits exact, global marker blocked restart")
+  return
+ }
  if outage>0{
   if watchFault{
    until:=time.Now().Add(50*time.Second)
@@ -342,4 +385,36 @@ func TestMachineModeEnforcesBoundedControlProfile(t *testing.T){
  if _,_,e:=loadMode(path,true);e!=nil{t.Fatal("bounded Machine profile rejected",e)}
  c.RefreshSeconds=15;c.SampleMilliseconds=4999;writeSettings(t,path,c)
  if _,_,e:=loadMode(path,true);e==nil{t.Fatal("sub-five-second Machine accounting accepted")}
+}
+
+// Called by the TLS fixture before delivering the replay ACK. The writer is
+// in another process and must remain exclusive throughout this interval.
+func assertReplayOwnership(t *testing.T, c settings) {
+ t.Helper()
+ lock,err:=os.OpenFile(filepath.Join(c.StateDir,"node-11",".accounting.lock"),os.O_RDWR,0)
+ if err!=nil{t.Error(err);return}
+ defer lock.Close()
+ if err=syscall.Flock(int(lock.Fd()),syscall.LOCK_EX|syscall.LOCK_NB);err!=syscall.EWOULDBLOCK{
+  t.Error("replay writer lock not held",err);return
+ }
+ if os.Geteuid()!=0{return} // the control socket accepts root clients only
+ results:=make(chan string,8)
+ for i:=0;i<8;i++{
+  go func(){
+   conn,err:=net.DialTimeout("unix",filepath.Join(c.StateDir,".recovery.sock"),time.Second)
+   if err!=nil{results<-"";return}
+   defer conn.Close()
+   conn.SetDeadline(time.Now().Add(3*time.Second))
+   var rows []recoveryRow
+   if json.NewEncoder(conn).Encode(recoveryRequest{Scope:c.ScopeID,Machine:c.NativeMachineID,Node:11,Action:"replay"})!=nil||
+    json.NewDecoder(conn).Decode(&rows)!=nil||len(rows)!=1||rows[0].Node!=11||rows[0].Pending!=1||rows[0].Status!="running"{
+    results<-"";return
+   }
+   results<-rows[0].Task
+  }()
+ }
+ task:=<-results
+ if task==""{t.Error("no active replay task");return}
+ for i:=1;i<8;i++{if <-results!=task{t.Error("duplicate replay task");return}}
+ t.Log("8 concurrent socket requests shared one active replay task; second writer excluded")
 }
