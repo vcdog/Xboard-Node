@@ -5,12 +5,15 @@ package snell
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -101,5 +104,119 @@ func TestHAFaultOverlay(t *testing.T) {
 				})
 			}
 		}
+	}
+	for _, site := range []string{"file_sync", "rename", "directory_sync"} {
+		t.Run("UAT-16-"+site, func(t *testing.T) {
+			c, _ := testControl(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var report TrafficReport
+				if err := json.NewDecoder(req.Body).Decode(&report); err != nil {
+					t.Error(err)
+					return
+				}
+				digest, err := ReceiptDigest(report)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				json.NewEncoder(w).Encode(Receipt{NodeID: report.NodeID, ReportID: report.ReportID, Digest: digest, Status: "duplicate", Charged: true})
+			}))
+			c = c.IsolatedBillingPreview().WithRecoveryMachine(14)
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			a, err := OpenAccountingReporter(c, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			if err := a.Begin(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			binding := map[int]AccountingBinding{1: {UserID: 11, GrantID: strings.Repeat("d", 64)}}
+			if e := a.CaptureEpochs(map[int][2]int64{1: {1, 1}}, binding, false); e != nil {
+				t.Fatal(e)
+			}
+
+			// The single sampler sees a cumulative counter after each wave.
+			// Joining all producers fences the last wave before final capture.
+			totals := map[int][2]int64{1: {1, 1}}
+			var totalsMu sync.Mutex
+			for wave := 0; wave < maxLiveAccountingPending; wave++ {
+				var wg sync.WaitGroup
+				for i := 0; i < 128; i++ {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						totalsMu.Lock()
+						totals[1] = [2]int64{totals[1][0] + 1, totals[1][1] + 1}
+						totalsMu.Unlock()
+					}()
+				}
+				wg.Wait()
+				if wave < maxLiveAccountingPending-1 {
+					if e := a.CaptureEpochs(totals, binding, false); e != nil {
+						t.Fatal("producer capture", e)
+					}
+				}
+			}
+			if len(a.state.Pending) != maxLiveAccountingPending {
+				t.Fatal("live queue not at budget")
+			}
+			saved := make([][2]string, len(a.state.Pending))
+			for i, report := range a.state.Pending {
+				digest, e := reportDigest(report)
+				if e != nil {
+					t.Fatal(e)
+				}
+				saved[i] = [2]string{report.ReportID, digest}
+			}
+			before, e := os.ReadFile(a.path())
+			if e != nil {
+				t.Fatal(e)
+			}
+
+			haFailSite, haCountdown = site, 1
+			e = a.CaptureEpochs(totals, binding, true)
+			haFailSite = ""
+			if !errors.Is(e, unix.EIO) || !a.poisoned || a.finalSample {
+				t.Fatal("fault did not reject final sample", e)
+			}
+			after, e := os.ReadFile(a.path())
+			if e != nil || (site != "directory_sync" && !bytes.Equal(before, after)) {
+				t.Fatal("fault altered prior checkpoint")
+			}
+			if a.state.Life == nil || a.state.Life.Phase != "dirty" || a.SealFinal() == nil {
+				t.Fatal("false clean after failed final sample")
+			}
+			if len(a.state.Pending) != len(saved) {
+				t.Fatal("prior pending reports silently lost")
+			}
+			// A failed directory sync follows rename, so the published
+			// file may include the final sample. Verify the disk independently.
+			a.Close()
+			r, err := OpenAccountingReporter(c, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			want := len(saved)
+			if site == "directory_sync" {
+				want++
+			}
+			if len(r.state.Pending) != want || r.state.Life.Phase != "dirty" || !errors.Is(r.preflight(), ErrRecoveryReview) {
+				t.Fatal("ambiguous checkpoint accepted or queue truncated")
+			}
+			for i, report := range r.state.Pending[:len(saved)] {
+				digest, e := reportDigest(report)
+				if e != nil || report.ReportID != saved[i][0] || digest != saved[i][1] {
+					t.Fatal("prior pending identity changed", i, e)
+				}
+			}
+			// Existing receipts can drain, but the unknown final window still fences admission.
+			if err := r.Begin(context.Background()); !errors.Is(err, ErrRecoveryReview) || r.begun || len(r.state.Pending) != 0 || r.state.Life.Phase != "dirty" {
+				t.Fatal("unsafe restart after drain", err)
+			}
+		})
 	}
 }
