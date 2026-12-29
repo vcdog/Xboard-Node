@@ -383,3 +383,47 @@ func TestHAIdleCheckpointPreservesPendingAcrossSamples(t *testing.T) {
 		t.Fatal("idle interval changed billing or identity")
 	}
 }
+
+// Even with a clean checkpoint, each independent piece of quota or reset
+// evidence must prevent the generic Machine path from rotating the ledger.
+func TestHAStrictEvidenceFencesGeneration(t *testing.T) {
+	for _, kind := range []string{"blocked", "drain", "instance", "admission", "handoff"} {
+		t.Run(kind, func(t *testing.T) {
+			c, dir, a := haFixture(t)
+			haClose(t, a)
+			a.Close()
+			r, err := OpenAccountingReporter(c, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if err = r.preflight(); err != nil {
+				t.Fatal("clean control rejected", err)
+			}
+			before, err := os.ReadFile(r.path())
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant := strings.Repeat("a", 64)
+			switch kind {
+			case "blocked":
+				r.state.Blocked = map[string]int64{grant: 1}
+			case "drain":
+				r.state.DrainProofs = map[string]int64{grant: 1}
+			case "instance":
+				r.state.QuotaInstance = grant
+			case "admission":
+				r.state.QuotaAdmissions = map[string]quotaAdmission{grant: {}}
+			case "handoff":
+				r.state.QuotaHandoff = &quotaHandoffIntent{}
+			}
+			if _, err = r.prepare(strings.Repeat("b", 32)); !errors.Is(err, ErrRecoveryReview) {
+				t.Fatal("generation rotation permitted", err)
+			}
+			after, err := os.ReadFile(r.path())
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("changed checkpoint on rejection", err)
+			}
+		})
+	}
+}
