@@ -23,6 +23,7 @@ import (
 
  snell "github.com/cedar2025/xboard-node/internal/snell"
  "github.com/cedar2025/xboard-node/internal/snellconfig"
+ "github.com/gorilla/websocket"
  "github.com/sagernet/sing-snell/snellv6"
  M "github.com/sagernet/sing/common/metadata"
 )
@@ -60,17 +61,22 @@ func TestMachineChildPreservesWatchPreference(t *testing.T){
 func TestM6MachineSupervisorWire(t *testing.T){runMachineWire(t,false)}
 func TestMachineSettlementIsolationWire(t *testing.T){runMachineWire(t,true)}
 
-func runMachineWire(t *testing.T, inject bool){runMachineScenario(t,inject,0,2)}
+func runMachineWire(t *testing.T, inject bool){runMachineScenario(t,inject,0,2,false)}
+func TestHAWatchOutageWire(t *testing.T){
+ if os.Getenv("XSE_HA_LONG")!="1"{t.Skip("dedicated watch outage fixture")}
+ runMachineScenario(t,false,70*time.Second,2,false)
+}
 func TestHAOutageWire(t *testing.T){
  if os.Getenv("XSE_HA_LONG")!="1"{t.Skip("dedicated long-run fixture")}
- runMachineScenario(t,false,5*time.Minute,2)
+ runMachineScenario(t,false,5*time.Minute,2,false)
 }
-func TestHAFiveNodeWire(t *testing.T){runMachineScenario(t,true,0,5)}
+func TestHAFiveNodeWire(t *testing.T){runMachineScenario(t,true,0,5,false)}
 func TestHASixteenNodeWire(t *testing.T){
  if os.Getenv("XSE_HA_LONG")!="1"{t.Skip("dedicated scale fixture")}
- runMachineScenario(t,true,0,16)
+ runMachineScenario(t,true,0,16,false)
 }
-func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int){
+func TestHAWithdrawnReplayWire(t *testing.T){runMachineScenario(t,true,0,2,true)}
+func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int,withdraw bool){
  expanded:=count>2
  members:=make([]int64,count)
  for i:=range members{members[i]=11+int64(i)}
@@ -87,6 +93,8 @@ func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int
  for _,l:=range listeners{l.Close()}
  var mu sync.Mutex
  inventory:=members
+ watchFault:=outage==70*time.Second
+ dropped:=map[int64]bool{};refreshed:=map[int64]bool{}
  var unavailable bool
  attempts:=0;inventoryCalls:=0
  maintenance:=false;acknowledged:=false;loadSeen:=false
@@ -99,7 +107,7 @@ func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int
   case "/api/v2/server/snell/native/inventory":
    inventoryCalls++
    response:=map[string]any{"scope_id":1,"kind":"machine","native_machine_id":8,"nodes":inventory}
-   if outage>0{response["lease_seconds"]=60}
+   if outage>0||withdraw&&attempts>=3{response["lease_seconds"]=60}
    _=json.NewEncoder(w).Encode(response)
   case "/api/v2/server/snell/native/machine/runtime":
    var q struct{MachineID int64 `json:"machine_id"`;Runtime snell.MachineRuntime `json:"runtime"`}
@@ -118,11 +126,20 @@ func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int
    for _,n:=range q.Nodes{if n.PendingReports!=0||n.BlockedGrants!=0||n.CaptureSequence==0||len(n.Digest)!=64{w.WriteHeader(409);return}}
    acknowledged=true
    _=json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"challenge":q.Challenge,"accepted":true})
+  case "/api/v2/server/snell/native/watch":
+   var id int64
+   if _,err:=fmt.Sscan(r.URL.Query().Get("node_id"),&id);err!=nil||!watchFault||dropped[id]{w.WriteHeader(503);return}
+   up:=websocket.Upgrader{}
+   ws,err:=up.Upgrade(w,r,nil);if err!=nil{t.Error(err);return}
+   defer ws.Close()
+   if err=ws.WriteJSON(map[string]any{"event":"ready","scope_id":1,"node_id":id});err!=nil{t.Error(err);return}
+   dropped[id]=true
   case "/api/v2/server/snell/native/snapshot":
    var q struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing"`}
    if json.NewDecoder(r.Body).Decode(&q)!=nil||!q.Billing{w.WriteHeader(400);return}
    allowed:=false;for _,id:=range inventory{if id==q.NodeID{allowed=true}}
    if !allowed{w.WriteHeader(404);return}
+   if watchFault{w.Header().Set("X-Snell-Watch","1");if dropped[q.NodeID]{refreshed[q.NodeID]=true}}
    _=json.NewEncoder(w).Encode(snell.Snapshot{ScopeID:1,NodeID:q.NodeID,Nonce:q.Nonce,LeaseSeconds:60,
     Version:6,Mode:"default",Port:ports[q.NodeID],DerivationKey:key,Users:[]snell.SnapshotUser{{ID:1,UUID:uuid,GrantID:grant}}})
   case "/api/v2/server/snell/native/settle":
@@ -138,6 +155,7 @@ func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int
    if inject&&q.NodeID==11{
     attempts++
     // Commit once, then lose the initial ACK and both in-process retries.
+    if withdraw&&attempts==3{inventory=[]int64{12}}
     if attempts<=3{w.WriteHeader(503);return}
     if attempts==4&&status!="duplicate"{t.Error("restart changed report identity")}
     if attempts>4{digest=strings.Repeat("0",64)} // authenticated but invalid ACK
@@ -188,6 +206,16 @@ func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int
  healthy:=func(){for _,id:=range members[1:]{wire(id)}}
  wire(11);healthy()
  if outage>0{
+  if watchFault{
+   until:=time.Now().Add(50*time.Second)
+   for{
+    mu.Lock();ok:=refreshed[11]&&refreshed[12]&&totals[11]==[2]int64{4,4}&&totals[12]==[2]int64{4,4};mu.Unlock()
+    if ok{break}
+    if time.Now().After(until){t.Fatal("missing HTTPS refresh and debit after WSS disconnect")}
+    time.Sleep(100*time.Millisecond)
+   }
+   t.Log("both WSS streams dropped, subsequent HTTPS snapshots and initial debits verified")
+  }
   mu.Lock();unavailable=true;mu.Unlock()
   started:=time.Now()
   for _,sec:=range []int{10,30}{
@@ -235,6 +263,20 @@ func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int
   waitFor("failed child still serving",down)
   healthy()
   waitFor("no durable replay",func()bool{return attempts>=4})
+  if withdraw{
+   waitFor("no subsequent inventory",func()bool{return inventoryCalls>=3})
+   if !down(){t.Fatal("withdrawn listener resumed")}
+   healthy()
+   if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
+   e=<-done;stopped=true
+   if e!=nil{t.Fatal("shutdown",e)}
+   state,e:=machineRecoverySummary(filepath.Join(c.StateDir,"node-11"),c.PanelURL,c.ScopeID,11)
+   if e!=nil||state.PendingReports!=0||state.Phase!="clean"{t.Fatal("withdrawn checkpoint",e,state.Phase)}
+   mu.Lock();defer mu.Unlock()
+   if attempts!=4||totals[11]!=[2]int64{4,4}||totals[12]!=[2]int64{12,12}||strings.Count(output.String(),"node 11 started")!=1{t.Fatal("duplicate debit or re-admission")}
+   t.Log("PASS withdrawn ledger replayed once without listener or sibling interruption")
+   return
+  }
   wire(11)
   waitFor("no invalid ACK",func()bool{return attempts>=5})
   waitFor("rejected child still serving",down)

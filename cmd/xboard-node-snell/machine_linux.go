@@ -240,6 +240,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
     delete(faults,id);delete(mgr.tasks,id);if failed{saveFaults()}
     children[id]=child
    }
+   if lease.Valid(time.Now()){mgr.replayWithdrawn(wanted)}
    // Answer a challenge only after reconciliation, and recheck kernel socket
    // state immediately before the next poll sends it.
    pendingListeners=confirmedMachineListeners(c,retired,wanted,children,faults)

@@ -166,6 +166,24 @@ func (m *recoveryLoop) restore() error {
 	}
 	return nil
 }
+
+// An authenticated inventory can withdraw an inlet while its final report
+// is still pending. Only retry known transient failures. Never use a
+// successful settlement as admission or start an unlisted child.
+func (m *recoveryLoop) replayWithdrawn(wanted map[int64]bool) {
+	for id, f := range m.faults {
+		if wanted[id] || (f.reason != "retry" && f.reason != "capacity_507") {
+			continue
+		}
+		if m.schedule(id) {
+			// All reports were already acknowledged. Keep a tombstone until
+			// re-admission and a fresh snapshot, without polling this ledger.
+			f.reason = "reauth"
+			m.faults[id] = f
+		}
+	}
+}
+
 func (m *recoveryLoop) schedule(id int64) bool {
 	f, ok := m.faults[id]
 	if !ok || m.children[id] != nil || m.running[id] || len(m.running) >= 2 || f.retryAt.IsZero() || time.Now().Before(f.retryAt) {

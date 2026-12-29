@@ -121,6 +121,18 @@ validate_candidate_config(){
     runuser -u "$account" -- "$stage" "$mode" --config "$conf/config.json" ||
         fail 'candidate cannot read installed configuration'
 }
+# The old machine-check validates configuration only. Require an explicit
+# format probe before switching writers; an old pair is safe only when the
+# installed probe positively confirms no Machine evidence exists.
+check_writer_format(){
+    local mode candidate installed
+    mode=$(sed -n 's/^XSE_CHECK=//p' "$conf/service.env")
+    [[ "$mode" == machine-check ]] || return 0
+    candidate=$(runuser -u "$account" -- "$stage" machine-state-format --config "$conf/config.json" 2>/dev/null) || candidate=''
+    case "$candidate" in ha1:empty|ha1:protected) return 0 ;; esac
+    installed=$(runuser -u "$account" -- "$bin" machine-state-format --config "$conf/config.json" 2>/dev/null) || installed=''
+    [[ "$installed" == ha1:empty ]] || fail 'unsafe Machine accounting downgrade; candidate lacks HA support or state cannot be verified'
+}
 begin_change(){
     (set -o noclobber; printf '%s\n' 'Interrupted operation if retained; manual review required.' > "$marker") ||
         fail 'cannot create operation marker'
@@ -246,12 +258,19 @@ case "$1" in
         [[ -f "$bin" && -f "$cli" && -f "$helper" ]] || fail 'compiled CLI installation missing; use a separately reviewed migration'
         stage_node "$2" "$3"
         validate_candidate_config
+        check_writer_format
         if [[ $# == 5 ]]; then
             stage_ctl "$4" "$5"
             nv=$(node_version); cv=$(ctl_version); [[ "$nv" == "$cv" ]] || fail 'Node and CLI revision mismatch'
         fi
         begin_change
         backup_pair
+        # A bundle upgrade must also protect subsequent xbctl rollbacks.
+        if [[ ! "$here/install.sh" -ef "$helper" ]]; then
+            tmphelper=$(mktemp "$helperdir/.installer.XXXXXXXX")
+            install -m 0755 -o root -g root -- "$here/install.sh" "$tmphelper"
+            mv -T -- "$tmphelper" "$helper"
+        fi
         mv -T -- "$stage" "$bin"; stage=''
         if [[ -n "$cli_stage" ]]; then mv -T -- "$cli_stage" "$cli"; cli_stage=''; fi
         end_change
@@ -266,6 +285,7 @@ case "$1" in
         expected=$(sha256sum -- "$cli_previous"); expected=${expected%% *}
         stage_ctl "$cli_previous" "$expected"
         validate_candidate_config
+        check_writer_format
         ctl_version >/dev/null
         begin_change
         mv -T -- "$stage" "$bin"; stage=''
