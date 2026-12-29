@@ -1,0 +1,80 @@
+//go:build linux
+
+package snell
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Compiled twice using the real old and new packages, with an identical
+// synthetic origin. No network request is expected during this test.
+func TestHAUpgradeBoundary(t *testing.T) {
+	mode := os.Getenv("XSE_HA_BOUNDARY")
+	if mode == "" {
+		t.Skip("dedicated disposable upgrade fixture")
+	}
+	dir := "/tmp/ha-state"
+	path := filepath.Join(dir, "traffic-state.json")
+	c, e := NewControlClient("https://upgrade.example.invalid", strings.Repeat("a", 64), 1, 11)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c = c.IsolatedBillingPreview()
+	// MANAGED_CLIENT
+	before, err := os.ReadFile(path)
+	if mode != "seed" && err != nil {
+		t.Fatal(err)
+	}
+	a, e := OpenAccountingReporter(c, dir)
+	if mode == "downgrade" {
+		if e == nil {
+			a.Close()
+			t.Fatal("legacy binary accepted new checkpoint")
+		}
+	} else {
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer a.Close()
+		e = a.Begin(context.Background())
+		switch mode {
+		case "seed":
+			if e != nil {
+				t.Fatal(e)
+			}
+			if e = a.CaptureEpochs(map[int][2]int64{}, map[int]AccountingBinding{}, true); e != nil {
+				t.Fatal(e)
+			}
+			return
+		case "reject":
+			if e == nil {
+				t.Fatal("unreviewed legacy checkpoint accepted")
+			}
+		case "approve":
+			if e != nil {
+				t.Fatal(e)
+			}
+			after, e := os.ReadFile(path)
+			if e != nil || !bytes.Contains(after, []byte(`"generation":"ha1:`)) || !bytes.Contains(after, []byte(`"Phase":"dirty"`)) {
+				t.Fatal("missing active generation")
+			}
+			archives, _ := filepath.Glob(filepath.Join(dir, "sealed-*.json"))
+			for _, f := range archives {
+				if data, e := os.ReadFile(f); e == nil && bytes.Equal(before, data) {
+					return
+				}
+			}
+			t.Fatal("legacy evidence lost")
+		default:
+			t.Fatal("invalid fixture mode")
+		}
+	}
+	if after, e := os.ReadFile(path); e != nil || !bytes.Equal(before, after) {
+		t.Fatal("refusal altered checkpoint")
+	}
+}

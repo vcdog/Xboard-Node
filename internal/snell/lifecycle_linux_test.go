@@ -340,3 +340,46 @@ func TestHAStorageFaults(t *testing.T) {
 		t.Fatal("altered previous durable report or forged clean")
 	}
 }
+
+// A live checkpoint hash includes a durable heartbeat. Compare the billing
+// fields separately when diagnosing snapshots taken at different instants.
+func TestHAIdleCheckpointPreservesPendingAcrossSamples(t *testing.T) {
+	_, _, a := haFixture(t)
+	bindings := map[int]AccountingBinding{1: {UserID: 11, GrantID: strings.Repeat("d", 64)}}
+	capture := func() accountingState {
+		t.Helper()
+		if err := a.CaptureEpochs(map[int][2]int64{1: {8, 8}}, bindings, false); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(a.path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st accountingState
+		if err = decodeCheckpoint(raw, &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.Life == nil || st.Life.Phase != "dirty" || len(st.Pending) != 1 {
+			t.Fatal("lost pending evidence")
+		}
+		return st
+	}
+	first := capture()
+	second := capture()
+	if second.CaptureSequence != first.CaptureSequence+1 || second.Life.Digest == first.Life.Digest || second.LastCaptureBootNanos < first.LastCaptureBootNanos || second.LastCaptureAt < first.LastCaptureAt || second.Life.Updated < first.Life.Updated {
+		t.Fatal("invalid heartbeat")
+	}
+	second.LastCaptureAt = first.LastCaptureAt
+	second.LastCaptureBootNanos = first.LastCaptureBootNanos
+	second.CaptureSequence = first.CaptureSequence
+	second.Life.Updated = first.Life.Updated
+	second.Life.Digest = first.Life.Digest
+	x, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, err := json.Marshal(second)
+	if err != nil || !bytes.Equal(x, y) {
+		t.Fatal("idle interval changed billing or identity")
+	}
+}
