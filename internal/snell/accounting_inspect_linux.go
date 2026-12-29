@@ -3,7 +3,6 @@
 package snell
 
 import (
- "encoding/json"
  "errors"
  "math"
  "strings"
@@ -20,6 +19,10 @@ type PendingSummary struct{
  Download uint64 `json:"download_bytes"`
 }
 type AccountingSummary struct{
+ Phase string `json:"phase,omitempty"`
+ RecoveryMachine int64 `json:"recovery_machine,omitempty"`
+ Generation string `json:"generation,omitempty"`
+ CheckpointDigest string `json:"checkpoint_digest,omitempty"`
  CheckpointUpload uint64 `json:"generation_checkpoint_upload_bytes"`
  CheckpointDownload uint64 `json:"generation_checkpoint_download_bytes"`
  PendingReports int `json:"pending_reports"`
@@ -49,10 +52,12 @@ func SummarizeAccounting(raw []byte,origin string,scope,node int64)(AccountingSu
  var result AccountingSummary
  bad:=func()(AccountingSummary,error){return AccountingSummary{},errors.New("invalid or mismatched accounting checkpoint")}
  var s accountingState
- if len(raw)>maxAccountingState||json.Unmarshal(raw,&s)!=nil||s.Origin!=strings.TrimSuffix(origin,"/")||
+ if len(raw)>maxAccountingState||decodeCheckpoint(raw,&s)!=nil||s.Origin!=strings.TrimSuffix(origin,"/")||
   s.ScopeID!=scope||s.NodeID!=node||!s.Billing||!reportIDPattern.MatchString(s.Generation)||
   s.Totals==nil||len(s.Pending)>maxAccountingPending||len(s.Blocked)>maxBlockedGrants||
   len(s.DrainProofs)>maxBlockedGrants||len(s.QuotaAdmissions)>maxBlockedGrants||!validCaptureWatermark(s.BootID,s.LastCaptureBootNanos,s.LastCaptureAt,s.CaptureSequence,s.CaptureClockRegressed){return bad()}
+ result.Phase="legacy";result.Generation=s.Generation
+ if s.Life!=nil{result.Phase=s.Life.Phase;result.RecoveryMachine=s.Life.Machine;result.CheckpointDigest=s.Life.Digest}
  for id,v:=range s.Totals{
   if id<=0||!addInspect(&result.CheckpointUpload,v[0])||!addInspect(&result.CheckpointDownload,v[1]){return bad()}
  }

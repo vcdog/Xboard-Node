@@ -132,7 +132,11 @@ func (f machineFaults) exited(child *machineChild, out io.Writer) {
 	if !child.started.IsZero() && time.Since(child.started) >= 10*time.Minute {
 		attempts = 1
 	}
-	if attempts > 3 {
+	if attempts>3&&child.leaseTimer!=nil{
+  f[id]=nodeFault{reason:"retry",attempts:min(attempts,50),retryAt:time.Now().Add(inventoryDelay(attempts,0))}
+  return
+ }
+ if attempts > 3 {
 		f.isolate(id, "retry_limit", out)
 		return
 	}

@@ -39,6 +39,7 @@ type machineChild struct{
  done chan struct{}
  err error // written before closing done
  attempts int
+ leaseTimer *time.Timer
  started time.Time
 }
 
@@ -64,7 +65,7 @@ func claimMachine(dir string)(*os.File,error){
 }
 
 func childConfig(c settings,id int64)(string,error){
- c.NodeID=id;c.NativeMachineID=0
+ c.OwnerMachineID=c.NativeMachineID;c.NodeID=id;c.NativeMachineID=0
  parent:=c.StateDir
  c.StateDir=filepath.Join(parent,"node-"+strconv.FormatInt(id,10))
  if e:=os.Mkdir(c.StateDir,0700);e!=nil&&!os.IsExist(e){return "",e}
@@ -80,11 +81,12 @@ func childConfig(c settings,id int64)(string,error){
  return path,syncDir(c.StateDir)
 }
 
-func startMachineChild(ctx context.Context,exe string,c settings,id int64,events chan<- *machineChild,out io.Writer)(*machineChild,error){
+func startMachineChild(ctx context.Context,exe string,c settings,id int64,events chan<- *machineChild,out io.Writer,continuity bool)(*machineChild,error){
  timer:=time.NewTimer(machineStartStagger)
  select{case <-ctx.Done():timer.Stop();return nil,ctx.Err();case <-timer.C:}
  path,e:=childConfig(c,id);if e!=nil{return nil,e}
  cmd:=exec.Command(exe,"run","--config",path)
+ if continuity{cmd.Env=append(os.Environ(),"XSE_MACHINE_CONTINUITY=1")}
  // Never forward raw stderr or pass credentials as argv.
  cmd.Stdout=io.Discard;cmd.Stderr=&childDiagnostic{id:id,out:out}
  cmd.SysProcAttr=&syscall.SysProcAttr{Pdeathsig:syscall.SIGTERM}
@@ -102,6 +104,7 @@ func stopMachineChildren(children map[int64]*machineChild,ids []int64,out io.Wri
  for _,id:=range ids{
   child:=children[id]
   if child==nil{continue}
+  if child.leaseTimer!=nil{child.leaseTimer.Stop()}
   if e:=child.cmd.Process.Signal(syscall.SIGTERM);e!=nil{faults.isolate(id,"stop_signal",out);result=errors.Join(result,fmt.Errorf("node %d did not accept stop",id))}
  }
  deadline:=time.Now().Add(machineStopTimeout)
@@ -119,6 +122,12 @@ func stopMachineChildren(children map[int64]*machineChild,ids []int64,out io.Wri
   }
   timer.Stop()
   if child.err!=nil{
+   var exit *exec.ExitError
+   if _,unsafe:=faults[id];!unsafe&&errors.As(child.err,&exit)&&(exit.ExitCode()==transientExit||exit.ExitCode()==capacityExit){
+    faults.exited(child,out)
+    delete(children,id)
+    continue
+   }
    faults.isolate(id,"unclean_stop",out)
    result=errors.Join(result,fmt.Errorf("node %d settlement or process failed",id))
   }
@@ -145,36 +154,65 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
  out=&machineLog{w:out}
  children:=map[int64]*machineChild{}
  faults:=machineFaults{}
+ recoveryCtx,cancelRecovery:=context.WithCancel(ctx)
+ defer cancelRecovery()
+ mgr:=&recoveryLoop{c:c,ctx:recoveryCtx,faults:faults,children:children,tasks:map[int64]string{},running:map[int64]bool{},requests:make(chan recoveryRequest),results:make(chan replayResult,2)}
+ if e=mgr.restore();e!=nil{return e}
+ socket,e:=mgr.serve();if e!=nil{return e};defer socket.Close()
+ var journalErr error
+ scopedFaults:=false
+ saveFaults:=func(){if journalErr==nil{journalErr=mgr.persist()}}
  onExit:=func(child *machineChild){
   if children[child.id]!=child{return}
   delete(children,child.id)
+  if child.leaseTimer!=nil{child.leaseTimer.Stop();if child.err==nil{return}}
   faults.exited(child,out)
+  mgr.tasks[child.id]=taskID()
+  saveFaults()
  }
  // At most 16 live children plus one bounded reconciliation of old
  // children; drain stale exit notifications before starting replacements.
  events:=make(chan *machineChild,2*snell.MaxMachineNodes)
  defer func(){
   retErr=errors.Join(retErr,stopMachineChildren(children,machineIDs(children),out,faults,c))
-  if len(faults)>0{retErr=errors.Join(retErr,errors.New("node recovery review required"))}
+  cancelRecovery()
+  for len(mgr.running)>0{mgr.finish(<-mgr.results)}
+  saveFaults()
+  retErr=errors.Join(retErr,journalErr)
+  for _,fault:=range faults{if !scopedFaults&&fault.retryAt.IsZero(){retErr=errors.Join(retErr,errors.New("node recovery review required"));break}}
   if retErr==nil{
    if e:=os.Remove(filepath.Join(c.StateDir,machineMarker));e!=nil{retErr=e}else{retErr=syncDir(c.StateDir)}
   }
  }()
  exe,e:=os.Executable();if e!=nil{return e}
- tick:=time.NewTicker(c.Refresh());defer tick.Stop()
+ var lease snell.MachineInventoryLease
+ failures:=0
  var sampler machineSampler
  var pendingListeners []snell.RetiredListener
  wanted:=map[int64]bool{}
  for{
   stopped:=confirmedMachineListeners(c,pendingListeners,wanted,children,faults)
-  ids,retired,e:=client.WithRuntimeBuild(snell.RuntimeBuild{Tag:buildReleaseTag,Node:buildRevision,Core:buildCoreRevision}).MachineInventoryWithFaults(ctx,c.NativeMachineID,stopped,faults.diagnostics())
+  delay:=c.Refresh()
+  deadline:=time.Now().Add(5*time.Second)
+  if lease.ValidUntil.After(time.Now())&&lease.ValidUntil.Before(deadline){deadline=lease.ValidUntil}
+  fetchCtx,stop:=context.WithDeadline(ctx,deadline)
+  ids,retired,e:=client.WithRuntimeBuild(snell.RuntimeBuild{Tag:buildReleaseTag,Node:buildRevision,Core:buildCoreRevision}).InventoryWithLease(fetchCtx,c.NativeMachineID,stopped,faults.diagnostics(),&lease)
+  stop()
   if ctx.Err()!=nil{return nil}
   if e!=nil{
-   // Transport or malformed inventory is not authorization. Existing
-   // children still enforce their own leases; conservatively drain now.
-   _=stopMachineChildren(children,machineIDs(children),out,faults,c)
-   fmt.Fprintln(out,"machine inventory unavailable; no new children")
+   failures=min(6,failures+1)
+   delay=inventoryDelay(failures,snell.ControlRetryAfter(e))
+   if !lease.RetainOnFailure(time.Now(),e){
+    lease=snell.MachineInventoryLease{}
+    _=stopMachineChildren(children,machineIDs(children),out,faults,c)
+   }
+   fmt.Fprintf(out,"inventory failed class=%d attempts=%d retry=%s lease_remaining=%s\n",snell.ControlFailure(e),failures,delay,max(0,time.Until(lease.ValidUntil)))
   }else{
+   if failures>0{fmt.Fprintf(out,"inventory recovered after %d failures\n",failures)}
+   failures=0
+   if lease.Valid(time.Now()){fmt.Fprintf(out,"inventory authenticated at=%d valid_until=%d\n",lease.ReceivedAt.Unix(),lease.ValidUntil.Unix())}
+   scopedFaults=lease.Valid(time.Now())
+   for _,child:=range children{child.armLease(lease.ValidUntil)}
    wanted=map[int64]bool{};for _,id:=range ids{wanted[id]=true}
    var remove []int64
    for id:=range children{if !wanted[id]{remove=append(remove,id)}}
@@ -193,14 +231,13 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
     if ctx.Err()!=nil{return nil}
     if children[id]!=nil{continue}
     fault,failed:=faults[id]
-    if failed{
-     if fault.retryAt.IsZero()||time.Now().Before(fault.retryAt){continue}
-     if !recoveryCheckpointSafe(c,id,true){faults.isolate(id,"unsafe_checkpoint",out);continue}
-    }
-    child,e:=startMachineChild(ctx,exe,c,id,events,out)
+    if failed&&!mgr.schedule(id){continue}
+    if !lease.ValidUntil.IsZero()&&time.Until(lease.ValidUntil)<=machineStartStagger{break}
+    child,e:=startMachineChild(ctx,exe,c,id,events,out,lease.Valid(time.Now()))
     if e!=nil{if ctx.Err()!=nil{return nil};faults.isolate(id,"start_failed",out);continue}
+    child.armLease(lease.ValidUntil)
     child.attempts=fault.attempts
-    delete(faults,id)
+    delete(faults,id);delete(mgr.tasks,id);if failed{saveFaults()}
     children[id]=child
    }
    // Answer a challenge only after reconciliation, and recheck kernel socket
@@ -209,11 +246,18 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
   }
   // Diagnostic reporting is bounded and never decides admission or accounting.
   if e==nil{sampler.report(ctx,c,client,children)}
+  if len(faults)>0||len(mgr.tasks)>0{saveFaults()}
+  if journalErr!=nil{return journalErr}
+  tick:=time.NewTimer(delay)
   waiting:=true
   for waiting{
    select{
-   case <-ctx.Done():return nil
+   case <-ctx.Done():tick.Stop();return nil
    case <-tick.C:waiting=false
+   case req:=<-mgr.requests:req.Reply<-mgr.answer(req)
+   case result:=<-mgr.results:
+    mgr.finish(result);saveFaults()
+    if result.err==nil&&failures==0{tick.Stop();waiting=false}
    case child:=<-events:
     onExit(child)
    }

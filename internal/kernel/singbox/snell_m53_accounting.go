@@ -233,11 +233,14 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
  }()
  finish:=func(){
   cancel()
-  collectErr:=errors.Join(<-done,<-done)
+  first,second:=<-done,<-done
+  collectErr:=errors.Join(first,second)
+  sealable:=func(e error)bool{return e==nil||errors.Is(e,snellcfg.ErrSettlementTransient)||errors.Is(e,snellcfg.ErrSettlementCapacity)||errors.Is(e,snellcfg.ErrLocalBudget)}
   if deviceDone!=nil{<-deviceDone}
   ct:=s.connTrackerSafe()
   quota:=client.IsQuotaReservationPreview()
-  if quota&&ct!=nil{ct.sealAllQuotaSlots()}
+  managed:=reporter.ManagedRecovery()
+  if (quota||managed)&&ct!=nil{ct.sealAllQuotaSlots()}
   s.Stop() // revoke/close and best-effort drain before final capture
   var final map[string]snellcfg.QuotaFinalUsage
   proven:=!quota
@@ -260,8 +263,31 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
     }
    }
   }
-  finalErr:=capture(ct,true)
-  if finalErr==nil{flushCtx,stop:=context.WithTimeout(context.Background(),5*time.Second);finalErr=drain(flushCtx);stop()}
+  var finalErr error
+  if managed {
+   if ct==nil&&runtimeApplied.Load()&&len(bindings)>0{finalErr=snellcfg.ErrRecoveryReview}
+   if ct!=nil{
+    deadline:=time.Now().Add(2*time.Second)
+    for !ct.allSnellIOQuiet(){
+     if time.Now().After(deadline){finalErr=snellcfg.ErrRecoveryReview;break}
+     time.Sleep(10*time.Millisecond)
+    }
+   }
+  }
+  if finalErr==nil{
+   if managed&&ct==nil{finalErr=reporter.CaptureEpochs(map[int][2]int64{},bindings,true)}else{finalErr=capture(ct,true)}
+  }
+  if managed&&finalErr==nil&&sealable(first)&&sealable(second){
+   finalErr=reporter.SealFinal()
+  }
+  if finalErr==nil{flushCtx,stop:=context.WithTimeout(context.Background(),5*time.Second);finalErr=drain(flushCtx)
+   if managed&&finalErr==context.DeadlineExceeded{finalErr=snellcfg.ErrSettlementTransient}
+   stop()}
+  if managed&&errors.Is(collectErr,snellcfg.ErrLocalBudget)&&sealable(first)&&sealable(second)&&finalErr==nil{
+   // A successful terminal capture and drain consumed the reserved slots.
+   // Re-admission still requires a fresh disk and checkpoint preflight.
+   collectErr=snellcfg.ErrSettlementTransient
+  }
   if quota&&proven&&ctx.Err()!=nil&&collectErr==nil&&finalErr==nil{
    finalErr=reporter.MarkQuotaClean(final)
   }else if quota&&!proven{

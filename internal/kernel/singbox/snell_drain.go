@@ -33,3 +33,10 @@ func(t *ConnTracker)snellSlotQuiescent(slot int)bool{
  for _,id:=range t.uuidMap{if id==slot{return false}}
  return true
 }
+
+func(t *ConnTracker)allSnellIOQuiet()bool{
+ t.usersMu.RLock();defer t.usersMu.RUnlock()
+ if len(t.uuidMap)!=0{return false}
+ for _,u:=range t.users{if !u.snellIO.quiescent(){return false}}
+ return true
+}

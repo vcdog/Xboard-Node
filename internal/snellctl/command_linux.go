@@ -61,6 +61,8 @@ const help=`xbctl-snell commands (M6 preview, one installed scope):
   xbctl-snell billing inspect <node-id> [--month YYYY-MM] [--output text|json]
   xbctl-snell recovery status|check [--output text|json]
   xbctl-snell recovery replay
+  xbctl-snell recovery list | recovery inspect|check|retry --node-id ID
+  xbctl-snell recovery retry --all-isolated | billing replay --node-id ID
   xbctl-snell upgrade --file PATH --sha256 SHA256
       [--cli-file PATH --cli-sha256 SHA256]
   xbctl-snell rollback
@@ -175,6 +177,7 @@ func nodeText(out io.Writer,n NodeView){
  }else{fmt.Fprintln(out,"  runtime: unknown or not currently applied")}
  if a:=n.Accounting;a!=nil{fmt.Fprintf(out,"  generation checkpoint up/down=%d/%d bytes; pending=%d reports (%d/%d bytes); blocked=%d\n",a.CheckpointUpload,a.CheckpointDownload,a.PendingReports,a.PendingUpload,a.PendingDownload,a.BlockedGrants)}
  if a:=n.Accounting;a!=nil{
+  if a.Phase!=""{fmt.Fprintf(out,"  lifecycle=%s machine=%d generation=%s checkpoint=%s\n",a.Phase,a.RecoveryMachine,a.Generation,a.CheckpointDigest)}
   if !a.CheckpointWatermarkKnown{
    fmt.Fprintln(out,"  durable capture watermark: unknown (legacy checkpoint; uncheckpointed window cannot be bounded)")
   }else{
@@ -182,6 +185,8 @@ func nodeText(out io.Writer,n NodeView){
    switch{
    case err!=nil:
     fmt.Fprintf(out,"  durable capture watermark: untrusted (%v)\n",err)
+   case !sameBoot&&(a.Phase=="clean"||a.Phase=="final_captured"):
+    fmt.Fprintf(out,"  previous boot: durable final sample, pending=%d; reauthorization required\n",a.PendingReports)
    case !sameBoot:
     fmt.Fprintf(out,"  durable capture watermark: previous kernel boot; crash window unknown (last=%s)\n",time.Unix(0,a.LastCaptureAt).UTC().Format(time.RFC3339Nano))
    default:
@@ -245,6 +250,9 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
  fail:=func(e error)int{fmt.Fprintln(errOut,"ERROR:",e);if errors.Is(e,errUsage){return 2};return 1}
  invalid:=func()int{fmt.Fprintln(errOut,"Invalid arguments; see xbctl-snell --help");return 2}
  if len(args)==0||(len(args)==1&&(args[0]=="help"||args[0]=="--help"||args[0]=="-h")){fmt.Fprint(out,help);return 0}
+ if len(args)>=2&&(args[0]=="billing"&&args[1]=="replay"||args[0]=="recovery"&&(args[1]=="list"||args[1]=="inspect"||args[1]=="retry"||args[1]=="check"&&len(args)>2&&args[2]=="--node-id")){
+  if e:=onlineRecovery(args,out);e!=nil{return fail(e)};return 0
+ }
  switch args[0]{
  case "start","stop","restart","enable","disable","logs","log":
   op:=args[0];if op=="log"{op="logs"};args=append([]string{"service",op},args[1:]...)

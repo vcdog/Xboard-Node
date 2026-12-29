@@ -154,7 +154,7 @@ func recoverMachinePending(c settings, out io.Writer) error {
 		if loadErr != nil {
 			return fmt.Errorf("node %d child configuration is unavailable or invalid", item.id)
 		}
-		if child.NodeID != item.id || child.NativeMachineID != 0 ||
+		if (child.OwnerMachineID != 0 && child.OwnerMachineID != c.NativeMachineID) || child.NodeID != item.id || child.NativeMachineID != 0 ||
 			child.ScopeID != c.ScopeID || child.PanelURL != c.PanelURL ||
 			child.StateDir != item.dir || child.TokenFile != c.TokenFile ||
 			child.CAFile != c.CAFile || child.RefreshSeconds != c.RefreshSeconds ||

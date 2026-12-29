@@ -22,6 +22,7 @@ import (
  "time"
 
  snell "github.com/cedar2025/xboard-node/internal/snell"
+ "github.com/cedar2025/xboard-node/internal/snellconfig"
  "github.com/sagernet/sing-snell/snellv6"
  M "github.com/sagernet/sing/common/metadata"
 )
@@ -59,33 +60,50 @@ func TestMachineChildPreservesWatchPreference(t *testing.T){
 func TestM6MachineSupervisorWire(t *testing.T){runMachineWire(t,false)}
 func TestMachineSettlementIsolationWire(t *testing.T){runMachineWire(t,true)}
 
-func runMachineWire(t *testing.T, inject bool){
+func runMachineWire(t *testing.T, inject bool){runMachineScenario(t,inject,0,2)}
+func TestHAOutageWire(t *testing.T){
+ if os.Getenv("XSE_HA_LONG")!="1"{t.Skip("dedicated long-run fixture")}
+ runMachineScenario(t,false,5*time.Minute,2)
+}
+func TestHAFiveNodeWire(t *testing.T){runMachineScenario(t,true,0,5)}
+func TestHASixteenNodeWire(t *testing.T){
+ if os.Getenv("XSE_HA_LONG")!="1"{t.Skip("dedicated scale fixture")}
+ runMachineScenario(t,true,0,16)
+}
+func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int){
+ expanded:=count>2
+ members:=make([]int64,count)
+ for i:=range members{members[i]=11+int64(i)}
  binary:=os.Getenv("XSE_M6_TEST_BINARY")
  if binary==""{t.Skip("requires built executable")}
  path,c:=localSettings(t);c.NodeID=0;c.NativeMachineID=8;c.RefreshSeconds=15;c.SampleMilliseconds=5000
  const uuid="123e4567-e89b-42d3-a456-000000000001"
  key:=strings.Repeat("b",64);grant:=strings.Repeat("c",64)
  listeners:=map[int64]net.Listener{};ports:=map[int64]int{}
- for _,id:=range []int64{11,12}{
+ for _,id:=range members{
   l,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)}
   listeners[id]=l;ports[id]=l.Addr().(*net.TCPAddr).Port
  }
  for _,l:=range listeners{l.Close()}
  var mu sync.Mutex
- inventory:=[]int64{11,12}
+ inventory:=members
+ var unavailable bool
  attempts:=0;inventoryCalls:=0
  maintenance:=false;acknowledged:=false;loadSeen:=false
  totals:=map[int64][2]int64{};seen:=map[string]string{}
  panel:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Header.Get("Authorization")!="Bearer "+strings.Repeat("a",64){w.WriteHeader(401);return}
   mu.Lock();defer mu.Unlock()
+  if unavailable{w.WriteHeader(503);return}
   switch r.URL.Path{
   case "/api/v2/server/snell/native/inventory":
    inventoryCalls++
-   _=json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"kind":"machine","native_machine_id":8,"nodes":inventory})
+   response:=map[string]any{"scope_id":1,"kind":"machine","native_machine_id":8,"nodes":inventory}
+   if outage>0{response["lease_seconds"]=60}
+   _=json.NewEncoder(w).Encode(response)
   case "/api/v2/server/snell/native/machine/runtime":
    var q struct{MachineID int64 `json:"machine_id"`;Runtime snell.MachineRuntime `json:"runtime"`}
-   if json.NewDecoder(r.Body).Decode(&q)!=nil||q.MachineID!=8||q.Runtime.MemoryTotal<=0||q.Runtime.DiskTotal<=0||q.Runtime.Children<0||q.Runtime.Children>2{w.WriteHeader(422);return}
+   if json.NewDecoder(r.Body).Decode(&q)!=nil||q.MachineID!=8||q.Runtime.MemoryTotal<=0||q.Runtime.DiskTotal<=0||q.Runtime.Children<0||q.Runtime.Children>len(members){w.WriteHeader(422);return}
    loadSeen=true
    _=json.NewEncoder(w).Encode(map[string]any{"scope_id":1,"machine_id":8,"observed_at":time.Now().Unix(),"report_interval":10,"cache_ttl":300})
   case "/api/v2/server/snell/native/maintenance/check":
@@ -131,7 +149,10 @@ func runMachineWire(t *testing.T, inject bool){
  c.PanelURL=panel.URL;c.CAFile=filepath.Join(filepath.Dir(path),"ca.pem")
  privateFile(t,c.CAFile,pem.EncodeToMemory(&pem.Block{Type:"CERTIFICATE",Bytes:panel.Certificate().Raw}))
  writeSettings(t,path,c)
- ctx,cancel:=context.WithTimeout(context.Background(),80*time.Second);defer cancel()
+ if expanded{
+  if _,e:=childConfig(c,10);e!=nil{t.Fatal(e)}
+ }
+ ctx,cancel:=context.WithTimeout(context.Background(),outage+150*time.Second);defer cancel()
  cmd:=exec.CommandContext(ctx,binary,"machine-run","--config",path)
  var output bytes.Buffer;cmd.Stdout=&output;cmd.Stderr=&output
  if e:=cmd.Start();e!=nil{t.Fatal(e)}
@@ -140,9 +161,19 @@ func runMachineWire(t *testing.T, inject bool){
  defer func(){if !stopped{_ = cmd.Process.Kill();<-done}}()
  target,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer target.Close()
  go func(){for{conn,e:=target.Accept();if e!=nil{return};go func(){defer conn.Close();_,_=io.Copy(conn,conn)}()}}()
+ firstPID:=map[int64]int{}
  wire:=func(id int64){
   t.Helper();var conn net.Conn
   for{
+   if expanded{
+    dir:=filepath.Join(c.StateDir,fmt.Sprintf("node-%d",id))
+    obs,err:=snellconfig.ReadObservation(dir,c.ScopeID,id,time.Now())
+    if err!=nil||!obs.Listener||obs.Users!=1||obs.Port!=ports[id]{
+     select{case <-ctx.Done():t.Fatal("node never became ready",id);case <-time.After(20*time.Millisecond):continue}
+    }
+    if prior:=firstPID[id];prior!=0&&id!=11&&prior!=obs.PID{t.Fatal("healthy PID changed",id)}
+    firstPID[id]=obs.PID
+   }
    conn,e=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[id])),200*time.Millisecond)
    if e==nil{break}
    select{case <-ctx.Done():t.Fatal("machine listener unavailable",id);case <-time.After(100*time.Millisecond):}
@@ -152,9 +183,41 @@ func runMachineWire(t *testing.T, inject bool){
   client,e:=snellv6.NewClient(snellv6.ClientOptions{PSK:[]byte(psk),Mode:snellv6.ModeDefault});if e!=nil{t.Fatal(e)}
   stream,e:=client.DialConn(conn,M.ParseSocksaddr(target.Addr().String()));if e!=nil{t.Fatal(e)};defer stream.Close()
   if _,e=stream.Write([]byte("ping"));e!=nil{t.Fatal(e)}
-  b:=make([]byte,4);if _,e=io.ReadFull(stream,b);e!=nil||string(b)!="ping"{t.Fatal("wire echo",e)}
+  b:=make([]byte,4);if _,e=io.ReadFull(stream,b);e!=nil||string(b)!="ping"{t.Fatal("wire echo",id,e)}
  }
- wire(11);wire(12)
+ healthy:=func(){for _,id:=range members[1:]{wire(id)}}
+ wire(11);healthy()
+ if outage>0{
+  mu.Lock();unavailable=true;mu.Unlock()
+  started:=time.Now()
+  for _,sec:=range []int{10,30}{
+   time.Sleep(time.Until(started.Add(time.Duration(sec)*time.Second)))
+   for _,id:=range []int64{11,12}{
+    conn,e:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(ports[id])),time.Second)
+    if e!=nil{t.Fatal("short outage dropped listener",id,sec)};conn.Close();wire(id)
+   }
+   t.Log("authenticated echo during outage",sec)
+  }
+  time.Sleep(time.Until(started.Add(62*time.Second)))
+  for _,port:=range ports{
+   if conn,e:=net.DialTimeout("tcp4",net.JoinHostPort("127.0.0.1",fmtPort(port)),time.Second);e==nil{conn.Close();t.Fatal("expired listener")}
+  }
+  time.Sleep(time.Until(started.Add(outage)))
+  mu.Lock();unavailable=false;mu.Unlock()
+  restored:=time.Now();wire(11);wire(12)
+  t.Log("both resumed after",time.Since(restored))
+  if time.Since(restored)>120*time.Second{t.Fatal("slow recovery")}
+  if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
+  e=<-done;stopped=true
+  if e!=nil{t.Fatal("shutdown",e)}
+  mu.Lock();defer mu.Unlock()
+  for _,id:=range []int64{11,12}{
+   if totals[id]!=[2]int64{16,16}{t.Fatal("debit mismatch",id,totals[id])}
+   summary,e:=machineRecoverySummary(filepath.Join(c.StateDir,fmt.Sprintf("node-%d",id)),c.PanelURL,c.ScopeID,id)
+   if e!=nil||summary.PendingReports!=0||summary.Phase!="clean"{t.Fatal("not clean",id,e)}
+  }
+  return
+ }
  if inject{
   waitFor:=func(label string,ok func()bool){
    t.Helper()
@@ -170,16 +233,16 @@ func runMachineWire(t *testing.T, inject bool){
    if err!=nil{return true};conn.Close();return false
   }
   waitFor("failed child still serving",down)
-  wire(12)
+  healthy()
   waitFor("no durable replay",func()bool{return attempts>=4})
   wire(11)
   waitFor("no invalid ACK",func()bool{return attempts>=5})
   waitFor("rejected child still serving",down)
-  wire(12)
+  healthy()
   waitFor("fresh inventory after rejection",func()bool{return inventoryCalls>=3})
   time.Sleep(time.Second)
   if !down(){t.Fatal("permanent failure restarted")}
-  wire(12)
+  healthy()
   if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
   e=<-done;stopped=true
   if e==nil||ctx.Err()!=nil{t.Fatal("unsafe shutdown reported clean or timed out")}
@@ -192,6 +255,13 @@ func runMachineWire(t *testing.T, inject bool){
    if !strings.Contains(output.String(),event){t.Fatal("missing diagnostic",event,output.String())}
   }
   if strings.Count(output.String(),"node 12 started")!=1||strings.Contains(output.String(),grant)||strings.Contains(output.String(),key){t.Fatal("sibling restarted or secret logged")}
+  if expanded{
+   for _,id:=range members[1:]{
+    if totals[id]!=[2]int64{16,16}||strings.Count(output.String(),fmt.Sprintf("node %d started",id))!=1{t.Fatal("sibling interrupted",id)}
+   }
+   if strings.Contains(output.String(),"node 10 started"){t.Fatal("historical node admitted")}
+   t.Logf("PASS %d healthy siblings each served 4 echoes and settled 16/16, historical node excluded",len(members)-1)
+  }
   t.Log("PASS lost ACK x3, original FIFO replay, uninterrupted sibling, bad receipt quarantine and retained marker")
   return
  }

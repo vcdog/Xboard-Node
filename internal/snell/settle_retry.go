@@ -20,7 +20,10 @@ var ErrSettlementInvalid = errors.New("snell: invalid settlement response")
 
 var settlementRetryDelays = [2]time.Duration{250 * time.Millisecond, 750 * time.Millisecond}
 
-type settlementRetryableError struct{ event string }
+type settlementRetryableError struct {
+	event string
+	after time.Duration
+}
 
 func (settlementRetryableError) Error() string { return "snell: temporary settlement failure" }
 
@@ -131,7 +134,7 @@ func (c *ControlClient) reportSettlementRetry(ctx context.Context, r TrafficRepo
 			return Receipt{}, fmt.Errorf("%w: retries exhausted", ErrSettlementTransient)
 		}
 		c.observeSettlement(retryable.event)
-		timer := time.NewTimer(settlementRetryDelays[attempt])
+		timer := time.NewTimer(max(settlementRetryDelays[attempt], retryable.after))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

@@ -63,6 +63,7 @@ func command(args []string,out,stderr io.Writer)int{
  if c.Ingress==nil{fmt.Fprintln(out,"Snell Edition M6 loopback preview starting")}else{fmt.Fprintln(out,"Snell Edition M6 restricted private ingress preview starting")}
  // The observation is diagnostic only. No user IDs, credentials, or
  // accounting evidence are written to this short-lived file.
+ if c.OwnerMachineID>0&&os.Getenv("XSE_MACHINE_CONTINUITY")=="1"{client=client.WithContinuity()}
  client=client.WithRuntimeObserver(func(v snell.RuntimeObservation){snellconfig.WriteObservation(c.StateDir,v)})
  client=client.WithSettlementObserver(func(event string){
   if settlementEvent(event){fmt.Fprintln(stderr,"settlement",event)}
@@ -73,8 +74,8 @@ func command(args []string,out,stderr io.Writer)int{
  if e!=nil&&!(ctx.Err()!=nil&&onlyCanceled(e)){
   // Do not print arbitrary kernel / HTTP / persisted-state errors containing
   // client credentials. An unsuccessful stop is never reported as clean.
-  if ctx.Err()==nil&&settlementOnly(e,snell.ErrSettlementCapacity){return capacityExit}
-  if ctx.Err()==nil&&transientOnly(e){return transientExit}
+  if settlementOnly(e,snell.ErrSettlementCapacity){return capacityExit}
+  if transientOnly(e){return transientExit}
   if errors.Is(e,snell.ErrSettlementInvalid)||errors.Is(e,snell.ErrControlDenied){return invalidSettlementExit}
   fmt.Fprintln(stderr,"Snell runtime failed; retain accounting state and inspect panel evidence before restart")
   return 1

@@ -20,6 +20,7 @@ import (
 const DefaultConfig = "/etc/xboard-node-snell/config.json"
 
 type Settings struct {
+ OwnerMachineID int64 `json:"owner_machine_id,omitempty"`
  PanelURL string `json:"panel_url"`
  ScopeID int64 `json:"scope_id"`
  NodeID int64 `json:"node_id,omitempty"`
@@ -98,6 +99,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
   machine&&(c.RefreshSeconds!=15||c.SampleMilliseconds!=5000){
   return c,nil,errors.New("refresh or sample interval outside allowed range")
  }
+ if c.OwnerMachineID<0||machine&&c.OwnerMachineID!=0{return c,nil,errors.New("invalid accounting owner")}
  if e=ValidateDir(c.StateDir);e!=nil{return c,nil,e}
  token,e:=ReadPrivate(c.TokenFile,128);if e!=nil{return c,nil,e}
  var roots *x509.CertPool
@@ -117,7 +119,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
  }
  client,e:=snell.NewControlClientWithRoots(c.PanelURL,strings.TrimSpace(string(token)),c.ScopeID,c.NodeID,roots)
  if e!=nil{return c,nil,errors.New("invalid panel HTTPS or scoped credential configuration")}
- client=client.IsolatedBillingPreview()
+ client=client.IsolatedBillingPreview().WithRecoveryMachine(c.OwnerMachineID)
  if c.Ingress!=nil{client=client.IngressPreview(c.Ingress.ListenIP)}
  if c.Devices{client=client.NativeCompatibleDevicesPreview()}
  if c.Watch!=nil{if *c.Watch{client=client.WatchPreview()}else{client=client.WithoutWatchPreview()}}

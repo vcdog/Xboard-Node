@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 const MaxRetiredListeners = 64
@@ -22,6 +23,7 @@ type RetiredListener struct {
 }
 
 type machineListenerInventoryReply struct {
+	LeaseSeconds      *int            `json:"lease_seconds,omitempty"`
 	ScopeID           int64           `json:"scope_id"`
 	Kind              string          `json:"kind"`
 	NativeMachineID   int64           `json:"native_machine_id"`
@@ -58,10 +60,20 @@ type MachineFault struct {
 }
 
 func (c *ControlClient) MachineInventoryWithFaults(ctx context.Context, machineID int64, stopped []RetiredListener, faults []MachineFault) ([]int64, []RetiredListener, error) {
+	return c.InventoryWithLease(ctx, machineID, stopped, faults, nil)
+}
+
+func (c *ControlClient) InventoryWithLease(ctx context.Context, machineID int64, stopped []RetiredListener, faults []MachineFault, lease *MachineInventoryLease) ([]int64, []RetiredListener, error) {
+	start := time.Now()
+	negotiate := 0
+	if lease != nil {
+		negotiate = 1
+	}
 	if c.nodeID != 0 || machineID <= 0 {
 		return nil, nil, errors.New("snell: invalid machine inventory client")
 	}
 	request := struct {
+		Lease            int               `json:"inventory_lease,omitempty"`
 		ShadowLab        *ShadowTLSLab     `json:"shadowtls_lab,omitempty"`
 		NetworkContract  int               `json:"network_contract,omitempty"`
 		NetworkShadow    *ShadowTLSNetwork `json:"network_shadowtls,omitempty"`
@@ -69,7 +81,7 @@ func (c *ControlClient) MachineInventoryWithFaults(ctx context.Context, machineI
 		Build            *RuntimeBuild     `json:"runtime_build,omitempty"`
 		Faults           []MachineFault    `json:"settlement_faults,omitempty"`
 		StoppedListeners []RetiredListener `json:"stopped_listeners,omitempty"`
-	}{c.shadowLab, c.NetworkContract(), c.networkShadow, 1, c.runtimeBuild, faults, validStoppedListeners(stopped)}
+	}{negotiate, c.shadowLab, c.NetworkContract(), c.networkShadow, 1, c.runtimeBuild, faults, validStoppedListeners(stopped)}
 	var reply machineListenerInventoryReply
 	if e := c.post(ctx, "inventory", request, &reply); e != nil {
 		return nil, nil, e
@@ -77,6 +89,17 @@ func (c *ControlClient) MachineInventoryWithFaults(ctx context.Context, machineI
 	nodes, e := c.validateListenerMachineInventory(machineID, reply)
 	if e != nil {
 		return nil, nil, e
+	}
+	if lease != nil {
+		var next MachineInventoryLease
+		if reply.LeaseSeconds != nil {
+			sec := *reply.LeaseSeconds
+			next = MachineInventoryLease{Nodes: nodes, ReceivedAt: time.Now(), ValidUntil: start.Add(time.Duration(sec) * time.Second)}
+			if sec < 1 || sec > 60 || !next.Valid(time.Now()) {
+				return nil, nil, errors.New("invalid machine lease")
+			}
+		}
+		*lease = next
 	}
 	retired, ok := decodeRetiredListeners(reply.RetiredListeners)
 	if !ok {

@@ -21,6 +21,8 @@ var reportIDPattern=regexp.MustCompile(`^[a-f0-9]{32}$`)
 var ErrControlDenied=errors.New("snell: control explicitly denied authorization")
 
 type ControlClient struct {
+ recoveryMachine int64
+ continuity bool
  origin string
  token string
  scopeID,nodeID int64
@@ -142,24 +144,26 @@ func(c *ControlClient) postResponseData(ctx context.Context,path string,data []b
  if e!=nil{
   if path=="settle"{
    if ctx.Err()!=nil{return nil,ctx.Err()}
-   if transientSettlementTransport(e){return nil,settlementRetryableError{"retry_transport"}}
+   if transientSettlementTransport(e){return nil,settlementRetryableError{event:"retry_transport"}}
    return nil,ErrSettlementInvalid
   }
+  if transientSettlementTransport(e){return nil,&ControlError{Class:ControlFailureTransient}}
   return nil,errors.New("snell: control request failed")
  }
  defer res.Body.Close()
  if res.StatusCode!=http.StatusOK{
   if path=="settle"&&res.StatusCode==http.StatusInsufficientStorage{return nil,ErrSettlementCapacity}
-  if path=="settle"&&temporarySettlementStatus(res.StatusCode){return nil,settlementRetryableError{"retry_http"}}
+  if path=="settle"&&temporarySettlementStatus(res.StatusCode){return nil,settlementRetryableError{event:"retry_http",after:parseRetryAfter(res.Header.Get("Retry-After"))}}
   switch res.StatusCode{case 401,403,404,409:return nil,ErrControlDenied}
   if path=="settle"{return nil,ErrSettlementInvalid}
+  if temporarySettlementStatus(res.StatusCode){return nil,&ControlError{Class:ControlFailureTransient,Status:res.StatusCode,RetryAfter:parseRetryAfter(res.Header.Get("Retry-After"))}}
   return nil,errors.New("snell: control rejected request")
  }
  raw,e:=io.ReadAll(io.LimitReader(res.Body,1048577))
  if e!=nil{
   if path=="settle"{
    if ctx.Err()!=nil{return nil,ctx.Err()}
-   if transientSettlementTransport(e){return nil,settlementRetryableError{"retry_transport"}}
+   if transientSettlementTransport(e){return nil,settlementRetryableError{event:"retry_transport"}}
    return nil,ErrSettlementInvalid
   }
   return nil,errors.New("snell: control response too large or unreadable")
@@ -228,18 +232,25 @@ func(c *ControlClient) RunLeaseWithHints(ctx context.Context,interval time.Durat
   go func(){defer close(done);c.runWatchSupervisor(watchCtx,wake,watchChanges)}()
   defer func(){stopWatch();<-done}()
  }
- var deadline time.Time
+ var deadline,retryFloor time.Time
+ attempts:=0
  active:=false
  defer func(){if active{_ = revoke()}}()
  for ctx.Err()==nil{
   if active&&!time.Now().Before(deadline){if e:=revoke();e!=nil{return e};active=false}
+  if time.Now().Before(retryFloor){
+   until:=retryFloor;if active{until=minTime(until,deadline)}
+   timer:=time.NewTimer(max(0,time.Until(until)))
+   select{case <-ctx.Done():timer.Stop();case <-timer.C:}
+   continue
+  }
   attempt:=time.Now()
   reqCtx,cancel:=context.WithTimeout(ctx,5*time.Second)
   if active{cancel();reqCtx,cancel=context.WithDeadline(ctx,minTime(deadline,time.Now().Add(5*time.Second)))}
   s,e:=c.Fetch(reqCtx);cancel()
   // Explicit authoritative rejection revokes immediately; a transport
   // failure still obeys the existing monotonic lease expiration.
-  if errors.Is(e,ErrControlDenied){
+  if errors.Is(e,ErrControlDenied)||e!=nil&&ControlFailure(e)!=ControlFailureTransient{
    setWatchDesired(watchChanges,false)
    if active{if err:=revoke();err!=nil{return err};active=false}
   }
@@ -256,6 +267,11 @@ func(c *ControlClient) RunLeaseWithHints(ctx context.Context,interval time.Durat
   }
   if active&&!time.Now().Before(deadline){if e=revoke();e!=nil{return e};active=false}
   delay:=interval
+  if c.continuity&&ControlFailure(e)==ControlFailureTransient{
+   attempts=min(attempts+1,6)
+   delay=RecoveryDelay(attempts,ControlRetryAfter(e))
+   retryFloor=time.Now().Add(delay)
+  }else{attempts=0;retryFloor=time.Time{}}
   if active{delay=min(delay,time.Until(deadline))}
   timer:=time.NewTimer(max(delay,0))
   hinted:=false

@@ -11,6 +11,7 @@ import (
  "sort"
  "strings"
  "sync"
+ "syscall"
  "time"
 
  "golang.org/x/sys/unix"
@@ -25,6 +26,7 @@ const maxBlockedGrants=100000
 type AccountingBinding struct{UserID int64;GrantID string}
 
 type accountingState struct{
+ Life *lifecycle `json:"lifecycle,omitempty"`
  Origin string `json:"origin"`
  ScopeID int64 `json:"scope_id"`
  NodeID int64 `json:"node_id"`
@@ -59,7 +61,10 @@ type AccountingReporter struct{
  lock *os.File
  state accountingState
  poisoned bool
+ starting bool
  begun bool
+ finalSample bool
+ replayArchived bool
  // Existing state may have uncheckpointed usage from a previous process.
  // Only durable grant-specific drain proofs can survive reopening.
  fresh bool
@@ -81,11 +86,21 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
  a:=&AccountingReporter{client:client,dir:dir,lock:lock}
  a.state=accountingState{Origin:client.origin,ScopeID:client.scopeID,NodeID:client.nodeID,Billing:client.billing,Totals:map[int64][2]int64{}}
  info,e:=os.Lstat(a.path())
- if os.IsNotExist(e){a.fresh=true;return a,nil}
- if e!=nil||!info.Mode().IsRegular()||info.Mode().Perm()&0077!=0||info.Size()>maxAccountingState{a.Close();return nil,errors.New("snell: invalid accounting state file")}
+ if os.IsNotExist(e){
+  if client.recoveryMachine>0{
+   entries,err:=os.ReadDir(dir)
+   if err!=nil{a.Close();return nil,err}
+   for _,item:=range entries{
+    if strings.HasPrefix(item.Name(),"sealed-")||strings.HasPrefix(item.Name(),".traffic-")||item.Name()==".ha-initialized"{a.Close();return nil,ErrRecoveryReview}
+   }
+  }
+  a.fresh=true;return a,nil
+ }
+ if e!=nil||!info.Mode().IsRegular()||info.Mode().Perm()&0077!=0||info.Sys().(*syscall.Stat_t).Uid!=uint32(os.Geteuid())||info.Size()>maxAccountingState{a.Close();return nil,errors.New("snell: invalid accounting state file")}
  raw,e:=os.ReadFile(a.path());if e!=nil{a.Close();return nil,e}
- if e=json.Unmarshal(raw,&a.state);e!=nil{a.Close();return nil,errors.New("snell: malformed accounting state")}
+ if e=decodeCheckpoint(raw,&a.state);e!=nil{a.Close();return nil,errors.New("snell: malformed accounting state")}
  st:=a.state
+ if st.Life!=nil&&st.Life.Machine!=client.recoveryMachine{a.Close();return nil,ErrRecoveryReview}
  if st.Origin!=client.origin||st.ScopeID!=client.scopeID||st.NodeID!=client.nodeID||st.Billing!=client.billing||!reportIDPattern.MatchString(st.Generation)||st.Totals==nil||len(st.Pending)>maxAccountingPending||!validCaptureWatermark(st.BootID,st.LastCaptureBootNanos,st.LastCaptureAt,st.CaptureSequence,st.CaptureClockRegressed){
   a.Close();return nil,errors.New("snell: accounting state binding mismatch")
  }
@@ -128,7 +143,8 @@ func(a *AccountingReporter)save(next accountingState)(err error){
  // Treat any persistence error as fatal. Reopen the on-disk state before
  // attempting further sends; rename/fsync outcomes can be ambiguous.
  defer func(){if err!=nil{a.poisoned=true}}()
- data,err:=json.Marshal(next);if err!=nil{return err}
+ if err=stamp(&next);err!=nil{return err}
+ data,err:=encodeCheckpoint(next);if err!=nil{return err}
  if len(data)>maxAccountingState{return errors.New("snell: accounting state capacity exhausted")}
  f,err:=os.CreateTemp(a.dir,".traffic-");if err!=nil{return err}
  defer os.Remove(f.Name())
@@ -157,11 +173,18 @@ func(a *AccountingReporter)drain(ctx context.Context,retrySettlement bool)error{
   a.mu.Lock()
   if a.poisoned||a.lock==nil{a.mu.Unlock();return errors.New("snell: accounting writer unavailable")}
   if len(a.state.Pending)==0{a.mu.Unlock();return nil}
+  if a.ManagedRecovery()&&!a.begun{
+   if a.state.Life==nil||a.state.Life.Updated>time.Now().UnixNano(){a.mu.Unlock();return ErrRecoveryReview}
+   if !a.replayArchived{
+    if err:=a.archive();err!=nil{a.mu.Unlock();return err}
+    a.replayArchived=true
+   }
+  }
   report:=a.state.Pending[0]
   a.mu.Unlock()
   var receipt Receipt
   var err error
-  if retrySettlement{receipt,err=a.client.reportSettlementRetry(ctx,report)}else{receipt,err=a.client.Report(ctx,report)}
+  if retrySettlement{receipt,err=a.liveRetry(ctx,report)}else{receipt,err=a.client.Report(ctx,report)}
   if err!=nil{
    if retrySettlement&&ctx.Err()==nil{a.liveSettlementErr=err}
    return err
@@ -177,6 +200,9 @@ func(a *AccountingReporter)drain(ctx context.Context,retrySettlement bool)error{
    for _,uid:=range receipt.IsolatedUsers{
     if err=addBlocked(next.Blocked,uid,report.Grants[uid]);err!=nil{a.mu.Unlock();return err}
    }
+  }
+  if next.Life!=nil&&next.Life.Phase=="final_captured"&&len(next.Pending)==0&&len(next.Blocked)==0{
+   x:=*next.Life;x.Phase="clean";next.Life=&x
   }
   err=a.save(next)
   a.mu.Unlock()
@@ -268,16 +294,25 @@ func(a *AccountingReporter)Begin(ctx context.Context)error{return a.begin(ctx,fa
 
 func(a *AccountingReporter)begin(ctx context.Context,retrySettlement bool)error{
  a.mu.Lock()
- begun:=a.begun
+ if a.begun||a.starting{a.mu.Unlock();return errors.New("snell: tracker generation already started")}
+ a.starting=true
  a.mu.Unlock()
- if begun{return errors.New("snell: tracker generation already started")}
+ defer func(){a.mu.Lock();a.starting=false;a.mu.Unlock()}()
+ if a.ManagedRecovery()&&!a.fresh{
+  a.mu.Lock()
+  var reviewErr error
+  if a.state.Life==nil{reviewErr=a.adoptLegacy()}
+  if reviewErr==nil&&a.state.Life.Updated>time.Now().UnixNano(){reviewErr=ErrRecoveryReview}
+  a.mu.Unlock()
+  if reviewErr!=nil{return reviewErr}
+ }
  if err:=a.drain(ctx,retrySettlement);err!=nil{return err}
  a.mu.Lock();defer a.mu.Unlock()
  if a.begun{return errors.New("snell: tracker generation already started")}
  bootID,err:=currentLinuxBootID();if err!=nil{return err}
  if !a.fresh{
   if a.state.BootID==""{return errors.New("snell: legacy checkpoint has no durable capture watermark; recovery review required")}
-  if a.state.BootID!=bootID{return errors.New("snell: previous kernel boot detected; uncheckpointed crash window is unknown")}
+  if a.state.BootID!=bootID&&!a.ManagedRecovery(){return errors.New("snell: previous kernel boot detected; uncheckpointed crash window is unknown")}
  }
  if a.client.quotaReservation&&a.state.QuotaHandoff!=nil&&a.state.QuotaHandoff.Accepted{
   // The prior process obtained the panel ACK but did not produce a new clean
@@ -285,7 +320,15 @@ func(a *AccountingReporter)begin(ctx context.Context,retrySettlement bool)error{
   return ErrQuotaRecoveryRequired
  }
  id,err:=randomID();if err!=nil{return err}
- next:=a.state;next.Generation=id;next.Totals=map[int64][2]int64{}
+ if a.ManagedRecovery(){
+  if !a.client.isolate||!a.client.billing||a.client.resetDrain||a.client.quotaReservation{return ErrRecoveryReview}
+  if err=a.budget(0);err!=nil{return err}
+  if err=a.fenceInitialized();err!=nil{return err}
+  if id,err=a.prepare(id);err!=nil{return err}
+ }
+ next:=a.state
+ if a.ManagedRecovery(){next.Life=&lifecycle{Schema:1,Machine:a.client.recoveryMachine,Phase:"dirty"}}
+ next.Generation=id;next.Totals=map[int64][2]int64{}
  next.BootID="";next.LastCaptureBootNanos=0;next.LastCaptureAt=0;next.CaptureSequence=0;next.CaptureClockRegressed=false
  resume:=false
  prior:=""
@@ -341,7 +384,7 @@ func(a *AccountingReporter)CaptureEpochs(totals map[int][2]int64,bindings map[in
 }
 func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]string,bindings map[int]AccountingBinding,limit int)error{
  a.mu.Lock();defer a.mu.Unlock()
- if !a.begun||a.poisoned||a.lock==nil||a.pausedQuota||
+ if !a.begun||a.poisoned||a.lock==nil||a.pausedQuota||a.finalSample||
   (a.client.quotaReservation&&!a.quotaHandoffDone){return errors.New("snell: accounting generation unavailable or quota handoff pending")}
  current:=make(map[int64][2]int64,len(totals))
  for uid,v:=range totals{if uid<=0||v[0]<0||v[1]<0{return errors.New("snell: invalid counters")};current[int64(uid)]=v}
@@ -362,11 +405,6 @@ func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]stri
   deltas=append(deltas,delta{TrafficRow{uid,u,d},g,slot})
  }
  next:=a.state
- if len(deltas)==0{
-  next.Totals=current
-  if err:=advanceCaptureWatermark(&next);err!=nil{return err}
-  return a.save(next)
- }
  sort.Slice(deltas,func(i,j int)bool{if deltas[i].row.UserID==deltas[j].row.UserID{return deltas[i].slot<deltas[j].slot};return deltas[i].row.UserID<deltas[j].row.UserID})
  next.Pending=append([]TrafficReport(nil),a.state.Pending...)
  // One user can occur in several slot deltas. Each wire report still has
@@ -385,12 +423,18 @@ func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]stri
   if a.client.billing{r.Grants=gs}
   if _,err=reportDigest(r);err!=nil{return err}
   next.Pending=append(next.Pending,r)
-  if len(next.Pending)>limit{return errors.New("snell: pending report capacity exhausted")}
+  if len(next.Pending)>limit{if a.ManagedRecovery(){return ErrLocalBudget};return errors.New("snell: pending report capacity exhausted")}
   deltas=remaining
  }
  next.Totals=current
  if err:=advanceCaptureWatermark(&next);err!=nil{return err}
- return a.save(next)
+ if a.ManagedRecovery()&&limit==maxLiveAccountingPending{
+  raw,e:=json.Marshal(next);if e!=nil{return e}
+  if e=a.budget(len(raw));e!=nil{return e}
+ }
+ if err:=a.save(next);err!=nil{return err}
+ if a.ManagedRecovery()&&limit==maxAccountingPending{a.finalSample=true}
+ return nil
 }
 
 // RecordResetDrainProof is called only after the runtime permanently seals

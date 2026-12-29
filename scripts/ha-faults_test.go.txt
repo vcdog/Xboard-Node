@@ -1,0 +1,105 @@
+//go:build linux
+
+package snell
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+func TestHAFaultOverlay(t *testing.T) {
+	if dir := os.Getenv("HA_CRASH_DIR"); dir != "" {
+		c, e := NewControlClient(os.Getenv("HA_TEST_ORIGIN"), strings.Repeat("a", 64), 1, 11)
+		if e != nil {
+			t.Fatal(e)
+		}
+		a, e := OpenAccountingReporter(c.IsolatedBillingPreview().WithRecoveryMachine(14), dir)
+		if e != nil {
+			t.Fatal(e)
+		}
+		haKill = true
+		haFailSite = os.Getenv("HA_SITE")
+		if _, e = fmt.Sscan(os.Getenv("HA_STEP"), &haCountdown); e != nil {
+			t.Fatal(e)
+		}
+		t.Fatalf("expected kill, got %v", a.Begin(context.Background()))
+	}
+	for _, kill := range []bool{false, true} {
+		for _, site := range []string{"file_sync", "rename", "directory_sync"} {
+			for _, write := range []int{1, 2} {
+				t.Run(fmt.Sprintf("%s-%d-kill=%t", site, write, kill), func(t *testing.T) {
+					c, dir, old := haFixture(t)
+					haClose(t, old)
+					original, e := os.ReadFile(old.path())
+					if e != nil {
+						t.Fatal(e)
+					}
+					old.Close()
+					if kill {
+						cmd := exec.Command(os.Args[0], "-test.run=^TestHAFaultOverlay$")
+						cmd.Env = append(os.Environ(), "HA_CRASH_DIR="+dir, "HA_TEST_ORIGIN="+c.origin, "HA_SITE="+site, fmt.Sprint("HA_STEP=", write))
+						err := cmd.Run()
+						var exit *exec.ExitError
+						if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+							t.Fatal("missing SIGKILL", err)
+						}
+					} else {
+						a, e := OpenAccountingReporter(c, dir)
+						if e != nil {
+							t.Fatal(e)
+						}
+						defer a.Close()
+						haFailSite, haCountdown = site, write
+						e = a.Begin(context.Background())
+						haFailSite = ""
+						if !errors.Is(e, unix.EIO) || !a.poisoned || a.begun {
+							t.Fatal("fault failed to fence writer", e)
+						}
+						a.Close()
+					}
+					paths, _ := filepath.Glob(filepath.Join(dir, "sealed-*"))
+					found := false
+					for _, path := range paths {
+						data, e := os.ReadFile(path)
+						if e == nil && bytes.Equal(data, original) {
+							found = true
+						}
+					}
+					if !found {
+						t.Fatal("lost prior sealed checkpoint")
+					}
+					next, e := OpenAccountingReporter(c, dir)
+					if e != nil {
+						t.Fatal(e)
+					}
+					defer next.Close()
+					phase := next.state.Life.Phase
+					successor := next.state.Life.Successor
+					e = next.Begin(context.Background())
+					if site == "directory_sync" && write == 2 {
+						if phase != "dirty" || !errors.Is(e, ErrRecoveryReview) {
+							t.Fatal("ambiguous commit treated as safe")
+						}
+						return
+					}
+					if e != nil || next.state.Life.Phase != "dirty" || next.state.Generation == old.state.Generation {
+						t.Fatal("restart", phase, e)
+					}
+					if phase == "prepared" && next.state.Generation != successor {
+						t.Fatal("duplicated transition")
+					}
+				})
+			}
+		}
+	}
+}

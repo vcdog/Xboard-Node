@@ -47,7 +47,8 @@ func detachedCheckpointSafe(c settings, id int64, expectedUnused bool) bool {
 	}
 	child, client, err := loadMode(filepath.Join(dir, machineChildConfigName), false)
 	expected := c
-	expected.NodeID = id
+	if child.OwnerMachineID!=0{expected.OwnerMachineID=c.NativeMachineID}
+ expected.NodeID = id
 	expected.NativeMachineID = 0
 	expected.StateDir = dir
 	if err != nil || !reflect.DeepEqual(child, expected) || !client.IsBillingPreview() || !client.IsIsolationPreview() {
