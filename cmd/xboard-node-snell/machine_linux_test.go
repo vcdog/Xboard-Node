@@ -360,6 +360,14 @@ func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count 
    elapsed:=time.Since(restored)
    if elapsed>120*time.Second{t.Fatal("capacity recovery too slow",elapsed)}
    waitFor("accounting after capacity",func()bool{return totals[11]==[2]int64{8,8}&&totals[12]==[2]int64{12,12}})
+   // Do not race TempDir cleanup with orphaned writers after a forced kill.
+   if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
+   e=<-done;stopped=true
+   if e!=nil{t.Fatal("capacity shutdown",e)}
+   for _,id:=range members{
+    summary,err:=machineRecoverySummary(filepath.Join(c.StateDir,fmt.Sprintf("node-%d",id)),c.PanelURL,c.ScopeID,id)
+    if err!=nil||summary.PendingReports!=0||summary.Phase!="clean"{t.Fatal("capacity checkpoint",id,err)}
+   }
    t.Log("507 original replay and authenticated traffic recovered",elapsed)
    return
   }
