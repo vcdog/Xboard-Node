@@ -84,8 +84,13 @@ func TestCapacityRecoveryWire(t *testing.T){
  if os.Getenv("XSE_HA_LONG")!="1"{t.Skip("dedicated 507 fixture")}
  runSupervisorScenario(t,true,0,2,false,false,true)
 }
+func TestHALeaseUpgradeWire(t *testing.T){
+ if os.Getenv("XSE_HA_LONG")!="1"{t.Skip("dedicated lease upgrade fixture")}
+ runSupervisorScenario(t,false,0,2,false,false,false,true)
+}
 func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count int,withdraw,crash bool,capacityTest ...bool){
  capacity:=len(capacityTest)>0&&capacityTest[0]
+ leaseUpgrade:=len(capacityTest)>1&&capacityTest[1]
  var rejected string
  var restored time.Time
  expanded:=count>2||crash
@@ -107,18 +112,30 @@ func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count 
  watchFault:=outage==70*time.Second
  dropped:=map[int64]bool{};refreshed:=map[int64]bool{}
  var unavailable bool
- attempts:=0;inventoryCalls:=0
+ attempts:=0;inventoryCalls:=0;snapshotCalls:=map[int64]int{}
+ leaseFaultStart:=time.Time{};leaseFaultUntil:=time.Time{};inventoryRejected:=0;snapshotRejected:=map[int64]int{}
+ inventoryRecovered:=false;snapshotRecovered:=map[int64]bool{}
  maintenance:=false;acknowledged:=false;loadSeen:=false
  totals:=map[int64][2]int64{};seen:=map[string]string{}
  panel:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Header.Get("Authorization")!="Bearer "+strings.Repeat("a",64){w.WriteHeader(401);return}
   mu.Lock();defer mu.Unlock()
   if unavailable{w.WriteHeader(503);return}
+  if leaseUpgrade&&(r.URL.Path=="/api/v2/server/snell/native/inventory"||r.URL.Path=="/api/v2/server/snell/native/snapshot")&&
+   !leaseFaultStart.IsZero()&&!time.Now().Before(leaseFaultStart)&&time.Now().Before(leaseFaultUntil){
+   if strings.HasSuffix(r.URL.Path,"/inventory"){inventoryRejected++}else{
+    var q struct{NodeID int64 `json:"node_id"`}
+    if json.NewDecoder(r.Body).Decode(&q)!=nil{t.Error("bad fault fixture snapshot")}
+    snapshotRejected[q.NodeID]++
+   }
+   w.Header().Set("Retry-After","60");w.WriteHeader(503);return
+  }
   switch r.URL.Path{
   case "/api/v2/server/snell/native/inventory":
    inventoryCalls++
+   if leaseUpgrade&&!leaseFaultStart.IsZero()&&time.Now().After(leaseFaultUntil){inventoryRecovered=true}
    response:=map[string]any{"scope_id":1,"kind":"machine","native_machine_id":8,"nodes":inventory}
-   if outage>0||withdraw&&attempts>=3{response["lease_seconds"]=60}
+   if outage>0||withdraw&&attempts>=3||leaseUpgrade{response["lease_seconds"]=60}
    _=json.NewEncoder(w).Encode(response)
   case "/api/v2/server/snell/native/machine/runtime":
    var q struct{MachineID int64 `json:"machine_id"`;Runtime snell.MachineRuntime `json:"runtime"`}
@@ -148,6 +165,11 @@ func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count 
   case "/api/v2/server/snell/native/snapshot":
    var q struct{NodeID int64 `json:"node_id"`;Nonce string `json:"nonce"`;Billing bool `json:"billing"`}
    if json.NewDecoder(r.Body).Decode(&q)!=nil||!q.Billing{w.WriteHeader(400);return}
+   snapshotCalls[q.NodeID]++
+   if leaseUpgrade&&snapshotCalls[11]>=1&&snapshotCalls[12]>=1&&leaseFaultStart.IsZero(){
+    leaseFaultStart=time.Now().Add(11*time.Second);leaseFaultUntil=leaseFaultStart.Add(8*time.Second)
+   }
+   if leaseUpgrade&&!leaseFaultStart.IsZero()&&time.Now().After(leaseFaultUntil){snapshotRecovered[q.NodeID]=true}
    allowed:=false;for _,id:=range inventory{if id==q.NodeID{allowed=true}}
    if !allowed{w.WriteHeader(404);return}
    if watchFault{w.Header().Set("X-Snell-Watch","1");if dropped[q.NodeID]{refreshed[q.NodeID]=true}}
@@ -299,6 +321,26 @@ func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count 
    summary,e:=machineRecoverySummary(filepath.Join(c.StateDir,fmt.Sprintf("node-%d",id)),c.PanelURL,c.ScopeID,id)
    if e!=nil||summary.PendingReports!=0||summary.Phase!="clean"{t.Fatal("not clean",id,e)}
   }
+  return
+ }
+ if leaseUpgrade{
+  deadline:=time.Now().Add(31*time.Second)
+  for{
+   mu.Lock();ok:=inventoryRecovered&&snapshotRecovered[11]&&snapshotRecovered[12]&&totals[11]==[2]int64{4,4}&&totals[12]==[2]int64{4,4};mu.Unlock()
+   if ok{break}
+   if time.Now().After(deadline){t.Fatal("lease refresh did not recover inventory and snapshots")}
+   time.Sleep(100*time.Millisecond)
+  }
+  wire(11);healthy()
+  if e=cmd.Process.Signal(syscall.SIGTERM);e!=nil{t.Fatal(e)}
+  e=<-done;stopped=true
+  if e!=nil{t.Fatal("shutdown",e,output.String())}
+  mu.Lock();defer mu.Unlock()
+  if totals[11]!=[2]int64{8,8}||totals[12]!=[2]int64{8,8}{t.Fatal("healthy debit mismatch",totals)}
+  if inventoryRejected==0||snapshotRejected[11]==0||snapshotRejected[12]==0{t.Fatal("missing fault injection",inventoryRejected,snapshotRejected)}
+  for _,id:=range members{if strings.Count(output.String(),fmt.Sprintf("node %d started",id))!=1{t.Fatal("child restarted",id)}}
+  if _,e=os.Stat(filepath.Join(c.StateDir,machineMarker));!os.IsNotExist(e){t.Fatal("clean marker retained",e)}
+  t.Log("PASS 60-second lease survived Retry-After 60 inventory/snapshot outage; both refreshed and sibling stayed healthy")
   return
  }
  if inject{

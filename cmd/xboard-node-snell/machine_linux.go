@@ -204,12 +204,13 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
   if ctx.Err()!=nil{return nil}
   if e!=nil{
    failures=min(6,failures+1)
-   delay=inventoryDelay(failures,snell.ControlRetryAfter(e))
    if !lease.RetainOnFailure(time.Now(),e){
     lease=snell.MachineInventoryLease{}
     _=stopMachineChildren(children,machineIDs(children),out,faults,c)
    }
-   fmt.Fprintf(out,"inventory failed class=%d attempts=%d retry=%s lease_remaining=%s\n",snell.ControlFailure(e),failures,delay,max(0,time.Until(lease.ValidUntil)))
+   remaining:=max(0,time.Until(lease.ValidUntil))
+   delay=snell.LeaseRetryDelay(failures,e,remaining)
+   fmt.Fprintf(out,"inventory failed class=%d attempts=%d retry=%s lease_remaining=%s status=%d retry_after=%s\n",snell.ControlFailure(e),failures,delay,remaining,snell.ControlHTTPStatus(e),snell.ControlRetryAfter(e))
   }else{
    if failures>0{fmt.Fprintf(out,"inventory recovered after %d failures\n",failures)}
    failures=0

@@ -270,7 +270,9 @@ func(c *ControlClient) RunLeaseWithHints(ctx context.Context,interval time.Durat
   delay:=interval
   if c.continuity&&ControlFailure(e)==ControlFailureTransient{
    attempts=min(attempts+1,6)
-   delay=RecoveryDelay(attempts,ControlRetryAfter(e))
+   remaining:=time.Duration(0)
+   if active{remaining=time.Until(deadline)}
+   delay=LeaseRetryDelay(attempts,e,remaining)
    retryFloor=time.Now().Add(delay)
   }else{attempts=0;retryFloor=time.Time{}}
   if active{delay=min(delay,time.Until(deadline))}
