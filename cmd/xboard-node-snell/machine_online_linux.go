@@ -252,7 +252,7 @@ func (m *recoveryLoop) finish(v replayResult) {
 		f.retryAt = time.Now()
 	case errors.Is(v.err, snell.ErrSettlementCapacity):
 		f.reason = "capacity_507"
-		f.retryAt = time.Now().Add(time.Duration(min(5, f.attempts)) * time.Minute)
+		f.retryAt = time.Now().Add(capacityDelay(v.node, f.attempts))
 	case errors.Is(v.err, snell.ErrSettlementTransient) || errors.Is(v.err, context.DeadlineExceeded):
 		f.reason = "retry"
 		f.retryAt = time.Now().Add(inventoryDelay(f.attempts, 0))

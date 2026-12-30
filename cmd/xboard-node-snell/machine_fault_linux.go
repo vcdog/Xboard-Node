@@ -114,7 +114,7 @@ func (f machineFaults) exited(child *machineChild, out io.Writer) {
 		if !child.started.IsZero() && time.Since(child.started) >= 10*time.Minute {
 			attempt = 1
 		}
-		delay := time.Duration(attempt) * time.Minute
+		delay := capacityDelay(id, attempt)
 		f[id] = nodeFault{attempts: attempt, retryAt: time.Now().Add(delay), reason: "capacity_507"}
 		fmt.Fprintf(out, "machine node %d settlement capacity_507 backoff=%s\n", id, delay)
 		return
@@ -175,4 +175,9 @@ func (f machineFaults) diagnostics() []snell.MachineFault {
 		rows = append(rows, snell.MachineFault{NodeID: id, Reason: code})
 	}
 	return rows
+}
+
+// Keep probing capacity without synchronizing all children on minute boundaries.
+func capacityDelay(id int64, attempt int) time.Duration {
+	return time.Minute + time.Duration((id%16+int64(attempt%16))%16)*time.Second
 }

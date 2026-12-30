@@ -80,7 +80,14 @@ func runMachineScenario(t *testing.T, inject bool,outage time.Duration,count int
  runSupervisorScenario(t,inject,outage,count,withdraw,false)
 }
 func TestHASupervisorKillWire(t *testing.T){runSupervisorScenario(t,false,0,2,false,true)}
-func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count int,withdraw,crash bool){
+func TestCapacityRecoveryWire(t *testing.T){
+ if os.Getenv("XSE_HA_LONG")!="1"{t.Skip("dedicated 507 fixture")}
+ runSupervisorScenario(t,true,0,2,false,false,true)
+}
+func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count int,withdraw,crash bool,capacityTest ...bool){
+ capacity:=len(capacityTest)>0&&capacityTest[0]
+ var rejected string
+ var restored time.Time
  expanded:=count>2||crash
  members:=make([]int64,count)
  for i:=range members{members[i]=11+int64(i)}
@@ -151,12 +158,17 @@ func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count 
    if json.NewDecoder(r.Body).Decode(&q)!=nil||!q.Isolate||ports[q.NodeID]==0||q.Grants[1]!=grant{w.WriteHeader(400);return}
    digest,e:=snell.ReceiptDigest(q.TrafficReport);if e!=nil{w.WriteHeader(400);return}
    k:=fmt.Sprintf("%d/%s",q.NodeID,q.ReportID);status:="recorded"
+   if capacity&&q.NodeID==11{
+    attempts++
+    if attempts==1{rejected=k+digest;restored=time.Now();w.WriteHeader(507);return}
+    if attempts==2&&rejected!=k+digest{t.Error("507 changed report identity")}
+   }
    if old,ok:=seen[k];ok{if old!=digest{w.WriteHeader(409);return};status="duplicate"}else{
     seen[k]=digest;n:=totals[q.NodeID]
     for _,row:=range q.Rows{n[0]+=row.Upload;n[1]+=row.Download}
     totals[q.NodeID]=n
    }
-   if inject&&q.NodeID==11{
+   if inject&&!capacity&&q.NodeID==11{
     attempts++
     // Commit once, then lose the initial ACK and both in-process retries.
     if withdraw&&attempts==3{inventory=[]int64{12}}
@@ -297,6 +309,17 @@ func runSupervisorScenario(t *testing.T, inject bool,outage time.Duration,count 
     if ready{return}
     select{case <-ctx.Done():t.Fatal(label);case <-time.After(100*time.Millisecond):}
    }
+  }
+  if capacity{
+   waitFor("no 507",func()bool{return attempts==1})
+   healthy()
+   waitFor("no 507 replay",func()bool{return attempts>=2})
+   wire(11);healthy()
+   elapsed:=time.Since(restored)
+   if elapsed>120*time.Second{t.Fatal("capacity recovery too slow",elapsed)}
+   waitFor("accounting after capacity",func()bool{return totals[11]==[2]int64{8,8}&&totals[12]==[2]int64{12,12}})
+   t.Log("507 original replay and authenticated traffic recovered",elapsed)
+   return
   }
   waitFor("retry budget",func()bool{return attempts>=3})
   down:=func()bool{

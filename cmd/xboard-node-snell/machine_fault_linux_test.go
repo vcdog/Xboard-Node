@@ -72,7 +72,7 @@ func TestCapacityBackoffAndDiagnostics(t *testing.T) {
 		start := time.Now()
 		f.exited(c, io.Discard)
 		fault := f[11]
-		delay := time.Duration(min(i, 5)) * time.Minute
+		delay := time.Minute + time.Duration((11+min(i, 5))%16)*time.Second
 		if fault.retryAt.Before(start.Add(delay)) || fault.retryAt.After(time.Now().Add(delay)) || f.diagnostics()[0].Reason != "capacity_507" {
 			t.Fatal("backoff or diagnostics")
 		}

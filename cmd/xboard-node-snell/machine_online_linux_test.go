@@ -59,8 +59,9 @@ func TestHARecoveryFencingAndScope(t *testing.T) {
 	if !m.running[11] {
 		t.Fatal("stale completion")
 	}
+	m.faults[11] = nodeFault{attempts: 49}
 	m.finish(replayResult{11, saved, snell.ErrSettlementCapacity})
-	if m.running[11] || time.Until(m.faults[11].retryAt) < 59*time.Second || m.schedule(11) {
+	if m.running[11] || time.Until(m.faults[11].retryAt) < 59*time.Second || time.Until(m.faults[11].retryAt) > 75*time.Second || m.schedule(11) {
 		t.Fatal("capacity backoff")
 	}
 	if e := os.WriteFile(m.journalPath(), []byte("{"), 0600); e != nil {
