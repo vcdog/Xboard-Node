@@ -18,7 +18,7 @@ Optional: --ca-file <private CA file>
 For a separately approved normal-network candidate:
   --candidate-tag m6.9-uat-r5-<version> --expected-node <40hex> --expected-core <40hex> --network-listen-ip <IPv4>
 All four candidate parameters are required together; legacy releases remain loopback-only.
-Optional normal-network TLS backend: --shadowtls-handshake-port <local port> --shadowtls-sni <certificate DNS name>
+Optional normal-network TLS backend: --shadowtls-handshake-port <443 remote or 1024-65535 local> --shadowtls-sni <certificate DNS name>
 Installs and starts only xboard-node-snell.service.
 HELP
 }
@@ -70,7 +70,8 @@ if sys.argv[2]:
         raise SystemExit("invalid normal-network listener")
 if sys.argv[3] or sys.argv[4]:
     port,sni=sys.argv[3:5]
-    if not sys.argv[2] or not re.fullmatch(r"[1-9][0-9]{3,4}",port) or not 1024<=int(port)<=65535 or len(sni)>253 or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",sni) or re.fullmatch(r"[0-9.]+",sni):
+    valid_port = port == "443" or (re.fullmatch(r"[1-9][0-9]{3,4}",port) and 1024<=int(port)<=65535)
+    if not sys.argv[2] or not valid_port or len(sni)>253 or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",sni) or re.fullmatch(r"[0-9.]+",sni):
         raise SystemExit("invalid operator-owned TLS backend")
 PY
 case "$(uname -m)" in

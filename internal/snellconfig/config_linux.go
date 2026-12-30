@@ -36,6 +36,7 @@ type Settings struct {
  Ingress *snell.IngressConfig `json:"ingress_preview,omitempty"`
  ShadowLab *snell.ShadowTLSLab `json:"shadowtls_lab,omitempty"`
  NetworkListenIP string `json:"network_listen_ip,omitempty"`
+ ManagedTLSSNI []string `json:"managed_tls_sni,omitempty"`
  NetworkShadowTLS *snell.ShadowTLSNetwork `json:"network_shadowtls,omitempty"`
 }
 
@@ -88,6 +89,7 @@ func LoadMode(path string,machine bool)(Settings,*snell.ControlClient,error){
   if c.NodeID!=0||c.NativeMachineID<=0{return c,nil,errors.New("machine mode requires native_machine_id and no node_id")}
  }else if c.NodeID<=0||c.NativeMachineID!=0{return c,nil,errors.New("node mode requires node_id and no native_machine_id")}
  if c.NetworkListenIP!=""&&(c.Ingress!=nil||c.ShadowLab!=nil||!snell.ValidNetworkListenIP(c.NetworkListenIP)){return c,nil,errors.New("invalid normal network listener settings")}
+ if len(c.ManagedTLSSNI)>0&&(!machine||c.EnableUDP||c.NetworkListenIP==""||snell.NewManagedTLS(c.NetworkShadowTLS,c.ManagedTLSSNI)==nil){return c,nil,errors.New("invalid managed TLS allowlist")}
  if c.NetworkShadowTLS!=nil&&(c.NetworkListenIP==""||c.EnableUDP||c.NetworkShadowTLS.Validate()!=nil){return c,nil,errors.New("invalid normal network ShadowTLS settings")}
  if c.Ingress!=nil{
   if machine||c.EnableUDP||c.Ingress.Validate()!=nil{return c,nil,errors.New("invalid single-node private ingress preview")}

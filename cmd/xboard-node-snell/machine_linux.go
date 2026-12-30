@@ -65,6 +65,7 @@ func claimMachine(dir string)(*os.File,error){
 }
 
 func childConfig(c settings,id int64)(string,error){
+ c.ManagedTLSSNI=nil // Machine-only policy; children get just the selected endpoint.
  c.OwnerMachineID=c.NativeMachineID;c.NodeID=id;c.NativeMachineID=0
  parent:=c.StateDir
  c.StateDir=filepath.Join(parent,"node-"+strconv.FormatInt(id,10))
@@ -188,6 +189,8 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
  var lease snell.MachineInventoryLease
  failures:=0
  var sampler machineSampler
+ baseline:=client
+ tlsManager:=snell.NewManagedTLS(c.NetworkShadowTLS,c.ManagedTLSSNI)
  var pendingListeners []snell.RetiredListener
  wanted:=map[int64]bool{}
  for{
@@ -196,7 +199,7 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
   deadline:=time.Now().Add(5*time.Second)
   if lease.ValidUntil.After(time.Now())&&lease.ValidUntil.Before(deadline){deadline=lease.ValidUntil}
   fetchCtx,stop:=context.WithDeadline(ctx,deadline)
-  ids,retired,e:=client.WithRuntimeBuild(snell.RuntimeBuild{Tag:buildReleaseTag,Node:buildRevision,Core:buildCoreRevision}).InventoryWithLease(fetchCtx,c.NativeMachineID,stopped,faults.diagnostics(),&lease)
+  ids,retired,e:=client.WithTLSReport(tlsManager.Report()).WithRuntimeBuild(snell.RuntimeBuild{Tag:buildReleaseTag,Node:buildRevision,Core:buildCoreRevision}).InventoryWithLease(fetchCtx,c.NativeMachineID,stopped,faults.diagnostics(),&lease)
   stop()
   if ctx.Err()!=nil{return nil}
   if e!=nil{
@@ -212,6 +215,15 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
    failures=0
    if lease.Valid(time.Now()){fmt.Fprintf(out,"inventory authenticated at=%d valid_until=%d\n",lease.ReceivedAt.Unix(),lease.ValidUntil.Unix())}
    scopedFaults=lease.Valid(time.Now())
+   if tlsManager!=nil&&scopedFaults{
+    target:=tlsManager.Apply(ctx,lease.TLSDirective,time.Now())
+    if (target==nil)!=(c.NetworkShadowTLS==nil)||(target!=nil&&c.NetworkShadowTLS!=nil&&*target!=*c.NetworkShadowTLS){
+     next:=baseline
+     var policyErr error
+     if target!=nil{next,policyErr=baseline.WithNetworkShadowTLS(*target)}
+     if policyErr==nil{client=next;c.NetworkShadowTLS=target;delay=min(delay,time.Second)}
+    }
+   }
    for _,child:=range children{child.armLease(lease.ValidUntil)}
    wanted=map[int64]bool{};for _,id:=range ids{wanted[id]=true}
    var remove []int64

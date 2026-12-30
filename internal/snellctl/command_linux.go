@@ -45,6 +45,7 @@ const help=`xbctl-snell commands (M6 preview, one installed scope):
       --node-id ID | --machine-id ID --token-file PRIVATE_SOURCE [--ca-file PRIVATE_CA]
   xbctl-snell config check [--config PATH]
   xbctl-snell config show [--config PATH] [--output text|json]
+  xbctl-snell config shadowtls-probe --sni HOST
   xbctl-snell config health-port
   xbctl-snell service status|start|stop|restart|enable|disable
   xbctl-snell service logs [--lines N] [--follow]
@@ -297,6 +298,7 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
   if len(args)<2{return invalid()}
   switch args[1]{
   case "init":if e:=initConfig(args[2:],"");e!=nil{return fail(e)};fmt.Fprintln(out,"Local configuration initialized; service remains stopped.");return 0
+  case "shadowtls-probe":if e:=shadowProbeCommand(args[2:],out);e!=nil{return fail(e)};return 0
   case "health-port":
    if len(args)!=2{return invalid()};fmt.Fprintln(out,"disabled (no HTTP health listener in M6 preview)");return 0
   case "show","check":

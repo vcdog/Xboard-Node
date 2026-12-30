@@ -13,10 +13,11 @@ import (
 // never moves when a refresh fails; callers may retain Nodes only until this
 // deadline and must fail closed afterwards.
 type MachineInventoryLease struct {
-	Nodes      []int64
-	ValidUntil time.Time
-	ReceivedAt time.Time
-	RetryAfter time.Duration
+	TLSDirective []byte
+	Nodes        []int64
+	ValidUntil   time.Time
+	ReceivedAt   time.Time
+	RetryAfter   time.Duration
 }
 
 func (l MachineInventoryLease) Valid(now time.Time) bool {

@@ -23,6 +23,7 @@ type RetiredListener struct {
 }
 
 type machineListenerInventoryReply struct {
+	TLSDirective      json.RawMessage `json:"managed_tls,omitempty"`
 	LeaseSeconds      *int            `json:"lease_seconds,omitempty"`
 	ScopeID           int64           `json:"scope_id"`
 	Kind              string          `json:"kind"`
@@ -73,6 +74,7 @@ func (c *ControlClient) InventoryWithLease(ctx context.Context, machineID int64,
 		return nil, nil, errors.New("snell: invalid machine inventory client")
 	}
 	request := struct {
+		TLSReport        *ManagedTLSReport `json:"managed_tls,omitempty"`
 		Lease            int               `json:"inventory_lease,omitempty"`
 		ShadowLab        *ShadowTLSLab     `json:"shadowtls_lab,omitempty"`
 		NetworkContract  int               `json:"network_contract,omitempty"`
@@ -81,7 +83,7 @@ func (c *ControlClient) InventoryWithLease(ctx context.Context, machineID int64,
 		Build            *RuntimeBuild     `json:"runtime_build,omitempty"`
 		Faults           []MachineFault    `json:"settlement_faults,omitempty"`
 		StoppedListeners []RetiredListener `json:"stopped_listeners,omitempty"`
-	}{negotiate, c.shadowLab, c.NetworkContract(), c.networkShadow, 1, c.runtimeBuild, faults, validStoppedListeners(stopped)}
+	}{c.tlsReport, negotiate, c.shadowLab, c.NetworkContract(), c.networkShadow, 1, c.runtimeBuild, faults, validStoppedListeners(stopped)}
 	var reply machineListenerInventoryReply
 	if e := c.post(ctx, "inventory", request, &reply); e != nil {
 		return nil, nil, e
@@ -98,6 +100,9 @@ func (c *ControlClient) InventoryWithLease(ctx context.Context, machineID int64,
 			if sec < 1 || sec > 60 || !next.Valid(time.Now()) {
 				return nil, nil, errors.New("invalid machine lease")
 			}
+		}
+		if c.tlsReport != nil && next.Valid(time.Now()) {
+			next.TLSDirective = reply.TLSDirective
 		}
 		*lease = next
 	}
