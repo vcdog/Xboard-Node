@@ -34,14 +34,9 @@ type machineRecoveryChild struct {
 // lockMachineRecovery takes the same exclusive lock as machine-run without
 // creating or consuming the recovery marker. A concurrent supervisor start
 // and a recovery replay therefore cannot both own the Machine state.
-func lockMachineRecovery(dir string) (*os.File, error) {
+func lockMachineState(dir string) (*os.File, error) {
 	if err := validateDir(dir); err != nil {
 		return nil, errors.New("Machine recovery state directory is invalid")
-	}
-	marker := filepath.Join(dir, machineMarker)
-	raw, err := readPrivate(marker, 256)
-	if err != nil || string(raw) != machineRecoveryMarkerText {
-		return nil, errors.New("Machine recovery marker is missing or invalid")
 	}
 	fd, err := unix.Open(filepath.Join(dir, ".machine.lock"),
 		unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
@@ -58,6 +53,19 @@ func lockMachineRecovery(dir string) (*os.File, error) {
 	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = lock.Close()
 		return nil, errors.New("Machine supervisor or another recovery process still owns the state")
+	}
+	return lock, nil
+}
+
+func lockMachineRecovery(dir string) (*os.File, error) {
+	lock, err := lockMachineState(dir)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := readPrivate(filepath.Join(dir, machineMarker), 256)
+	if err != nil || string(raw) != machineRecoveryMarkerText {
+		lock.Close()
+		return nil, errors.New("Machine recovery marker is missing or invalid")
 	}
 	return lock, nil
 }
@@ -158,8 +166,8 @@ func recoverMachinePending(c settings, out io.Writer) error {
 			child.ScopeID != c.ScopeID || child.PanelURL != c.PanelURL ||
 			child.StateDir != item.dir || child.TokenFile != c.TokenFile ||
 			child.CAFile != c.CAFile || child.RefreshSeconds != c.RefreshSeconds ||
-			child.SampleMilliseconds != c.SampleMilliseconds || !reflect.DeepEqual(child.Watch,c.Watch) ||
-			child.Devices != c.Devices || child.EnableUDP != c.EnableUDP || child.Ingress != nil || child.NetworkListenIP != c.NetworkListenIP || !reflect.DeepEqual(child.NetworkShadowTLS,c.NetworkShadowTLS) ||
+			child.SampleMilliseconds != c.SampleMilliseconds || !reflect.DeepEqual(child.Watch, c.Watch) ||
+			child.Devices != c.Devices || child.EnableUDP != c.EnableUDP || child.Ingress != nil || child.NetworkListenIP != c.NetworkListenIP || !reflect.DeepEqual(child.NetworkShadowTLS, c.NetworkShadowTLS) ||
 			!client.IsBillingPreview() || !client.IsIsolationPreview() {
 			return fmt.Errorf("node %d child configuration does not match its parent Machine", item.id)
 		}

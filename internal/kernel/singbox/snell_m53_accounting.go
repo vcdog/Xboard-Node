@@ -41,6 +41,7 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
  client=client.WithRuntimeWatch()
  reporter,err:=snellcfg.OpenAccountingReporter(client,dir);if err!=nil{return err}
  defer reporter.Close()
+ reviewedSnapshot:=reporter.ReviewedSnapshotGate()
  begin:=reporter.Begin
  if client.IsBillingPreview(){begin=reporter.BeginSettlement}
  if err=begin(ctx);err!=nil{return err}
@@ -57,6 +58,10 @@ func(s *SingBox) runM5Accounting(ctx context.Context,client *snellcfg.ControlCli
  beforeApply:=func(snapshot *snellcfg.Snapshot)error{
   if !client.IsBillingPreview(){return nil}
   grantMu.Lock();defer grantMu.Unlock()
+  if reviewedSnapshot!=nil{
+   if e:=reviewedSnapshot(*snapshot);e!=nil{return e}
+   reviewedSnapshot=nil
+  }
   if client.IsResetDrainPreview(){
    ct:=s.connTrackerSafe()
    for _,t:=range *snapshot.DrainTargets{
@@ -313,6 +318,7 @@ func filterM53Snapshot(snapshot *snellcfg.Snapshot,grants map[int64]string,bindi
  }
  eligible:=make([]snellcfg.SnapshotUser,0,len(snapshot.Users))
  for _,u:=range snapshot.Users{
+  if reporter.IsGrantRetired(u.GrantID){continue}
   if old,ok:=grants[u.ID];ok&&old!=u.GrantID{
    if err:=reporter.BlockGrant(u.ID,old);err!=nil{return err}
   }

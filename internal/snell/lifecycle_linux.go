@@ -83,6 +83,9 @@ func decodeCheckpoint(raw []byte, s *accountingState) error {
 			return ErrRecoveryReview
 		}
 		st.Generation = st.Generation[4:]
+		if !validRetiredGrants(st) {
+			return ErrRecoveryReview
+		}
 		switch x.Phase {
 		case "dirty":
 			if x.Final {
@@ -114,6 +117,9 @@ func decodeCheckpoint(raw []byte, s *accountingState) error {
 			return ErrRecoveryReview
 		}
 		x.Digest = digest
+	}
+	if st.Life == nil && (len(st.Retired) != 0 || st.Retirement != nil) {
+		return ErrRecoveryReview
 	}
 	*s = st
 	return nil

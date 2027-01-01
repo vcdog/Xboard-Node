@@ -29,6 +29,10 @@ type AccountingSummary struct{
  PendingDetails []PendingSummary `json:"pending_details"`
  PendingUpload uint64 `json:"pending_upload_bytes"`
  PendingDownload uint64 `json:"pending_download_bytes"`
+ // Recovery identity is returned to the local Machine supervisor only.
+ ReviewedFaultTask string `json:"-"`
+ ReviewedFaultDigest string `json:"-"`
+ RetiredGrants int `json:"retired_grants,omitempty"`
  BlockedGrants int `json:"blocked_grants"`
  DrainProofs int `json:"drain_proofs"`
  QuotaAdmissions int `json:"quota_admissions"`
@@ -57,6 +61,8 @@ func SummarizeAccounting(raw []byte,origin string,scope,node int64)(AccountingSu
   s.Totals==nil||len(s.Pending)>maxAccountingPending||len(s.Blocked)>maxBlockedGrants||
   len(s.DrainProofs)>maxBlockedGrants||len(s.QuotaAdmissions)>maxBlockedGrants||!validCaptureWatermark(s.BootID,s.LastCaptureBootNanos,s.LastCaptureAt,s.CaptureSequence,s.CaptureClockRegressed){return bad()}
  result.Phase="legacy";result.Generation=s.Generation
+ result.RetiredGrants=len(s.Retired)
+ if x:=s.Retirement;x!=nil&&x.Generation==s.Generation&&(s.Life.Phase=="clean"||s.Life.Phase=="prepared"){result.ReviewedFaultTask=x.FaultTask;result.ReviewedFaultDigest=x.PreviousDigest}
  if s.Life!=nil{result.Phase=s.Life.Phase;result.RecoveryMachine=s.Life.Machine;result.CheckpointDigest=s.Life.Digest}
  for id,v:=range s.Totals{
   if id<=0||!addInspect(&result.CheckpointUpload,v[0])||!addInspect(&result.CheckpointDownload,v[1]){return bad()}

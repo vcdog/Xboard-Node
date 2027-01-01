@@ -91,8 +91,11 @@ func (m *recoveryLoop) row(id int64) recoveryRow {
 	v.Generation = s.Generation
 	v.Phase = s.Phase
 	v.Digest = s.CheckpointDigest
+	if f.reason == "process_exit" && v.Task != "" && v.Task == s.ReviewedFaultTask {
+		v.Digest = s.ReviewedFaultDigest
+	}
 	v.Pending = s.PendingReports
-	v.Eligible = !f.retryAt.IsZero() && m.children[id] == nil && (s.Phase == "final_captured" || s.Phase == "clean") && s.BlockedGrants == 0 && !s.QuotaInstancePresent && !s.CaptureClockRegressed
+	v.Eligible = !f.retryAt.IsZero() && m.children[id] == nil && recoverablePhase(s, f, v.Task) && s.BlockedGrants == 0 && !s.QuotaInstancePresent && !s.CaptureClockRegressed
 	switch {
 	case m.running[id]:
 		v.Status = "running"
@@ -140,22 +143,46 @@ func (m *recoveryLoop) persist() error {
 	}
 	return syncDir(m.c.StateDir)
 }
-func (m *recoveryLoop) restore() error {
+func recoverablePhase(s snell.AccountingSummary, f nodeFault, task string) bool {
+	return s.Phase == "final_captured" || s.Phase == "clean" ||
+		(s.Phase == "prepared" && f.reason == "process_exit" && task != "" && s.ReviewedFaultTask == task && s.PendingReports == 0)
+}
+
+func (m *recoveryLoop) readJournal() (recoveryJournal, error) {
 	if _, e := os.Lstat(m.journalPath()); os.IsNotExist(e) {
-		return nil
+		return recoveryJournal{}, nil
 	}
 	data, e := readPrivate(m.journalPath(), 256<<10)
 	var j recoveryJournal
 	if e != nil || json.Unmarshal(data, &j) != nil || j.Version != 1 || j.Origin != m.c.PanelURL || j.Scope != m.c.ScopeID || j.Machine != m.c.NativeMachineID || len(j.Rows) > maxMachineRecoveryChildren {
-		return snell.ErrRecoveryReview
+		return j, snell.ErrRecoveryReview
+	}
+	seen := map[int64]bool{}
+	for _, r := range j.Rows {
+		if r.Node <= 0 || len(r.Task) != 32 || r.Attempts < 0 || r.Attempts > 100 || r.Reason == "" || seen[r.Node] {
+			return j, snell.ErrRecoveryReview
+		}
+		seen[r.Node] = true
+	}
+	return j, nil
+}
+
+func (m *recoveryLoop) restore() error {
+	j, err := m.readJournal()
+	if err != nil {
+		return err
 	}
 	for _, r := range j.Rows {
-		if r.Node <= 0 || len(r.Task) != 32 || r.Attempts < 0 || r.Attempts > 100 || r.Reason == "" || m.tasks[r.Node] != "" {
-			return snell.ErrRecoveryReview
-		}
 		m.tasks[r.Node] = r.Task
 		f := nodeFault{reason: r.Reason, attempts: r.Attempts}
-		if r.Next > 0 && (r.Reason == "retry" || r.Reason == "capacity_507" || r.Reason == "reauth") {
+		if st, err := m.state(r.Node); err == nil && st.ReviewedFaultTask == r.Task {
+			if reviewedFault(st, r) {
+				f.retryAt = time.Now()
+			} else {
+				f.reason = "unsafe_checkpoint"
+			}
+		}
+		if f.reason != "unsafe_checkpoint" && r.Next > 0 && (r.Reason == "retry" || r.Reason == "capacity_507" || r.Reason == "reauth") {
 			if now := m.row(r.Node); now.Digest == r.Digest && now.Generation == r.Generation && now.Digest != "" {
 				f.retryAt = time.Unix(r.Next, 0)
 			} else {
@@ -165,6 +192,12 @@ func (m *recoveryLoop) restore() error {
 		m.faults[r.Node] = f
 	}
 	return nil
+}
+
+func reviewedFault(st snell.AccountingSummary, r recoveryRow) bool {
+	return r.Reason == "process_exit" && r.Node > 0 && r.Task != "" && r.Task == st.ReviewedFaultTask &&
+		r.Digest != "" && r.Digest == st.ReviewedFaultDigest && r.Generation == st.Generation &&
+		st.PendingReports == 0 && st.BlockedGrants == 0 && !st.QuotaInstancePresent && !st.CaptureClockRegressed
 }
 
 // An authenticated inventory can withdraw an inlet while its final report
@@ -190,7 +223,7 @@ func (m *recoveryLoop) schedule(id int64) bool {
 		return false
 	}
 	s, e := m.state(id)
-	if e != nil || s.RecoveryMachine != m.c.NativeMachineID || s.BlockedGrants != 0 || s.QuotaInstancePresent || s.CaptureClockRegressed || s.Phase != "final_captured" && s.Phase != "clean" {
+	if e != nil || s.RecoveryMachine != m.c.NativeMachineID || s.BlockedGrants != 0 || s.QuotaInstancePresent || s.CaptureClockRegressed || !recoverablePhase(s, f, m.tasks[id]) {
 		m.faults[id] = nodeFault{reason: "unsafe_checkpoint"}
 		return false
 	}

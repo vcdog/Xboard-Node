@@ -40,6 +40,8 @@ type accountingState struct{
  Totals map[int64][2]int64 `json:"totals"`
  Pending []TrafficReport `json:"pending"`
  Blocked map[string]int64 `json:"blocked_grants,omitempty"`
+ Retired map[string]int64 `json:"retired_grants,omitempty"`
+ Retirement *grantRetirementEvidence `json:"grant_retirement,omitempty"`
  // A proof records a permanently sealed, durably captured grant. It is
  // not a claim that the entire previous process shut down cleanly.
  DrainProofs map[string]int64 `json:"drain_proofs,omitempty"`
@@ -105,7 +107,7 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
   a.Close();return nil,errors.New("snell: accounting state binding mismatch")
  }
  for id,v:=range st.Totals{if id<=0||v[0]<0||v[1]<0{a.Close();return nil,errors.New("snell: invalid persisted totals")}}
- if len(st.Blocked)>maxBlockedGrants||(!client.isolate&&len(st.Blocked)>0){a.Close();return nil,errors.New("snell: isolated state requires isolation mode")}
+ if len(st.Blocked)>maxBlockedGrants||(!client.isolate&&(len(st.Blocked)>0||len(st.Retired)>0)){a.Close();return nil,errors.New("snell: isolated state requires isolation mode")}
  for grant,uid:=range st.Blocked{if !controlTokenPattern.MatchString(grant)||uid<=0{a.Close();return nil,errors.New("snell: invalid blocked grant")}}
  if len(st.DrainProofs)>maxBlockedGrants||(!client.resetDrain&&len(st.DrainProofs)>0){a.Close();return nil,errors.New("snell: drain proof state requires reset drain mode")}
  for grant,uid:=range st.DrainProofs{
@@ -226,13 +228,19 @@ func addBlocked(blocked map[string]int64,uid int64,grant string)error{
 func(a *AccountingReporter) IsGrantBlocked(uid int64,grant string)bool{
  a.mu.Lock();defer a.mu.Unlock()
  _,ok:=a.state.Blocked[grant]
+ _,retired:=a.state.Retired[grant]
  // Even a mismatched owner must not be authorized.
- return ok
+ return ok||retired
+}
+func(a *AccountingReporter) IsGrantRetired(grant string)bool{
+ a.mu.Lock();defer a.mu.Unlock()
+ return a.state.Retired[grant]!=0
 }
 func(a *AccountingReporter) BlockGrant(uid int64,grant string)error{
  a.mu.Lock();defer a.mu.Unlock()
  if !a.begun||a.poisoned||a.lock==nil||!a.client.isolate||
   (a.client.quotaReservation&&!a.quotaHandoffDone){return errors.New("snell: isolation writer unavailable or quota handoff pending")}
+ if owner,retired:=a.state.Retired[grant];retired{if owner!=uid{return ErrRecoveryReview};return nil}
  if old,ok:=a.state.Blocked[grant];ok&&old==uid{return nil}
  next:=a.state;next.Blocked=copyBlocked(a.state.Blocked)
  if err:=addBlocked(next.Blocked,uid,grant);err!=nil{return err}
@@ -303,6 +311,7 @@ func(a *AccountingReporter)begin(ctx context.Context,retrySettlement bool)error{
   var reviewErr error
   if a.state.Life==nil{reviewErr=a.adoptLegacy()}
   if reviewErr==nil&&a.state.Life.Updated>time.Now().UnixNano(){reviewErr=ErrRecoveryReview}
+  if reviewErr==nil{reviewErr=a.validateRetirementArchive()}
   a.mu.Unlock()
   if reviewErr!=nil{return reviewErr}
  }
@@ -402,6 +411,7 @@ func(a *AccountingReporter)capture(totals map[int][2]int64,grants map[int64]stri
    uid,g=b.UserID,b.GrantID
   }
   if a.client.billing&&!controlTokenPattern.MatchString(g){return errors.New("snell: missing captured billing grant")}
+  if _,retired:=a.state.Retired[g];retired{return ErrRecoveryReview}
   deltas=append(deltas,delta{TrafficRow{uid,u,d},g,slot})
  }
  next:=a.state

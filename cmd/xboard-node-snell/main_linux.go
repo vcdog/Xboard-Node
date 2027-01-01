@@ -13,6 +13,7 @@ import (
  "os"
  "os/signal"
  "syscall"
+ "time"
 
  "github.com/cedar2025/xboard-node/internal/config"
  "github.com/cedar2025/xboard-node/internal/snell"
@@ -36,15 +37,17 @@ func onlyCanceled(err error)bool{
 
 func command(args []string,out,stderr io.Writer)int{
  if len(args)==1&&args[0]=="version"{fmt.Fprintln(out,"xboard-node-snell m6-preview "+buildRevision);return 0}
- if len(args)==0||(args[0]!="run"&&args[0]!="check"&&args[0]!="machine-run"&&args[0]!="machine-check"&&args[0]!="machine-recover-drain"&&args[0]!="machine-state-format"){
-  fmt.Fprintln(stderr,"usage: xboard-node-snell {check|run|machine-check|machine-run|machine-state-format} --config /absolute/private/config.json | version");return 2
+ if len(args)==0||(args[0]!="run"&&args[0]!="check"&&args[0]!="machine-run"&&args[0]!="machine-check"&&args[0]!="machine-recover-drain"&&args[0]!="machine-state-format"&&args[0]!="machine-recover-grant"){
+  fmt.Fprintln(stderr,"usage: xboard-node-snell {check|run|machine-check|machine-run|machine-state-format|machine-recover-grant} --config /absolute/private/config.json | version");return 2
  }
  flags:=flag.NewFlagSet(args[0],flag.ContinueOnError)
  // Do not echo arbitrary arguments (which may accidentally contain a token).
  flags.SetOutput(io.Discard)
  path:=flags.String("config",defaultConfig,"private configuration")
+ var approval *string
+ if args[0]=="machine-recover-grant"{approval=flags.String("approval","","root-owned grant retirement review")}
  if flags.Parse(args[1:])!=nil||flags.NArg()!=0{fmt.Fprintln(stderr,"invalid arguments");return 2}
- machine:=args[0]=="machine-state-format"||args[0]=="machine-run"||args[0]=="machine-check"||args[0]=="machine-recover-drain"
+ machine:=args[0]=="machine-state-format"||args[0]=="machine-run"||args[0]=="machine-check"||args[0]=="machine-recover-drain"||args[0]=="machine-recover-grant"
  c,client,e:=loadMode(*path,machine)
  if e!=nil{fmt.Fprintln(stderr,"configuration rejected:",e);return 2}
  if args[0]=="machine-state-format"{
@@ -54,6 +57,16 @@ func command(args []string,out,stderr io.Writer)int{
  }
  if args[0]=="check"||args[0]=="machine-check"{fmt.Fprintln(out,"configuration valid (local only; no network or billing operation)");return 0}
  if args[0]=="machine-recover-drain"{if os.Geteuid()==0{fmt.Fprintln(stderr,"recovery replay must run as the dedicated service account");return 2};if e=recoverMachinePending(c,out);e!=nil{fmt.Fprintln(stderr,"Machine recovery replay failed; preserve the recovery marker and all accounting state");return 1};return 0}
+ if approval!=nil{
+  if os.Geteuid()==0{fmt.Fprintln(stderr,"grant recovery must run as the dedicated service account");return 2}
+  review,err:=readRetirementReview(*approval)
+  if err!=nil{fmt.Fprintln(stderr,"grant recovery review is invalid");return 2}
+  ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
+  defer cancel()
+  if recoverReviewedGrant(ctx,c,client,review)!=nil{fmt.Fprintln(stderr,"grant recovery refused; retain the ledger and fault evidence");return 1}
+  fmt.Fprintln(out,"reviewed grant retired; normal Machine authentication and snapshot still required")
+  return 0
+ }
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
  defer stop()
  if machine{

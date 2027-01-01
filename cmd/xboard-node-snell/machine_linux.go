@@ -244,7 +244,10 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
     if ctx.Err()!=nil{return nil}
     if children[id]!=nil{continue}
     fault,failed:=faults[id]
-    if failed&&!mgr.schedule(id){continue}
+    if failed {
+     if fault.reason=="process_exit"&&!lease.Valid(time.Now()){continue}
+     if !mgr.schedule(id){continue}
+    }
     if !lease.ValidUntil.IsZero()&&time.Until(lease.ValidUntil)<=machineStartStagger{break}
     child,e:=startMachineChild(ctx,exe,c,id,events,out,lease.Valid(time.Now()))
     if e!=nil{if ctx.Err()!=nil{return nil};faults.isolate(id,"start_failed",out);continue}
