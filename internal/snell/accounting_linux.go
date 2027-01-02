@@ -107,7 +107,7 @@ func OpenAccountingReporter(client *ControlClient,dir string)(*AccountingReporte
   a.Close();return nil,errors.New("snell: accounting state binding mismatch")
  }
  for id,v:=range st.Totals{if id<=0||v[0]<0||v[1]<0{a.Close();return nil,errors.New("snell: invalid persisted totals")}}
- if len(st.Blocked)>maxBlockedGrants||(!client.isolate&&(len(st.Blocked)>0||len(st.Retired)>0)){a.Close();return nil,errors.New("snell: isolated state requires isolation mode")}
+ if len(st.Blocked)>maxBlockedGrants||(!client.isolate&&(len(st.Blocked)>0||st.Retirement!=nil)){a.Close();return nil,errors.New("snell: isolated state requires isolation mode")}
  for grant,uid:=range st.Blocked{if !controlTokenPattern.MatchString(grant)||uid<=0{a.Close();return nil,errors.New("snell: invalid blocked grant")}}
  if len(st.DrainProofs)>maxBlockedGrants||(!client.resetDrain&&len(st.DrainProofs)>0){a.Close();return nil,errors.New("snell: drain proof state requires reset drain mode")}
  for grant,uid:=range st.DrainProofs{

@@ -111,6 +111,23 @@ audit identities as the single-grant review. Its decision is
 - `Reports` in original FIFO order, each with its original `ID` and
   canonical `Digest`. A node with an empty outbox uses an empty array.
 
+A supervisor that supports pending-only reviews also accepts an explicit
+`"Grants": []` for a finalized `process_exit` checkpoint with zero blocked
+grants and at least one pending report. The approval must identify the
+entire outbox. An omitted or null grant list and a review with neither
+grant changes nor reports are rejected. Every pending grant must still
+match the current authenticated snapshot before any report is sent. This
+mode preserves the existing retired-grant deny list and seals the original
+checkpoint before replay. The new listener still requires current Machine
+admission and a fresh runtime snapshot.
+
+The pending-only approval runs against an already compatible supervisor.
+Upgrading an older supervisor to add this support is a separate operation.
+Once a pending-only review commits, use a binary that supports its
+checkpoint format. Older builds such as `db79e60` reject the new record.
+The shared `ha1` accounting-family check does not guarantee downgrade
+compatibility. Keep the original sealed checkpoint for audit.
+
 Use a root-owned 0640 approval file with the service group and a directory
 the service can traverse. The approval has a short Unix-time expiry. Prepare
 it only after read-only comparison of the actual ledger and panel receipts.
@@ -147,3 +164,18 @@ recovery request reuses all original identities. The new child serves real
 Snell V6 traffic while the healthy sibling keeps the same PID across the
 online recovery tasks. User counters, node counters, daily statistics,
 receipt digests and the independent review are checked against MariaDB.
+
+Pass `--pending-only` as the fourth argument for the zero-blocked fixture.
+It starts a compatible supervisor once, verifies real Snell traffic on two
+healthy siblings, then drops the third ACK after Laravel commits. It checks
+all seven original report IDs and digests, exact MariaDB totals, and both
+sibling PIDs across recovery. The recovered inlet uses a certificate-checked
+Shadow-TLS v3 handshake against a local fixture with its original SNI and
+listen port.
+
+Append the published Linux amd64 `db79e60` binary after `--pending-only`
+to verify the usa-06 upgrade separately. The runner checks the original
+binary's revision and SHA-256. Both healthy siblings must accept actual
+Snell traffic before and after cutover, with TCP refusal observed between
+supervisors. The reported probe gaps are local measurements. The isolated
+outbox must remain byte-for-byte unchanged until explicitly reviewed.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,20 +32,33 @@ type grantRetirementEvidence struct {
 	User                                                              int64
 	BatchFingerprint                                                  string                `json:"batch_fingerprint,omitempty"`
 	Batch                                                             []ReviewedGrantChange `json:"batch,omitempty"`
+	PendingOnlyReports                                                int                   `json:"pending_only_reports,omitempty"`
 }
 
 func validRetiredGrants(s accountingState) bool {
-	if len(s.Retired) == 0 {
-		return s.Retirement == nil
-	}
 	x := s.Retirement
-	if len(s.Retired) > maxBlockedGrants || x == nil ||
+	if x == nil {
+		return len(s.Retired) == 0
+	}
+	if len(s.Retired) > maxBlockedGrants ||
 		!reportIDPattern.MatchString(x.Generation) || !reportIDPattern.MatchString(x.FaultTask) ||
 		!controlTokenPattern.MatchString(x.PreviousDigest) || !controlTokenPattern.MatchString(x.SourceSHA256) ||
 		!controlTokenPattern.MatchString(x.ReviewSHA256) {
 		return false
 	}
-	if len(x.Batch) > 0 {
+	if x.PendingOnlyReports != 0 {
+		if x.PendingOnlyReports < 1 || x.PendingOnlyReports > maxAccountingPending ||
+			len(x.Batch) != 0 || !controlTokenPattern.MatchString(x.BatchFingerprint) ||
+			x.OldGrant != "" || x.SuccessorGrant != "" || x.User != 0 {
+			return false
+		}
+		if x.Generation == s.Generation &&
+			(!x.AwaitingSuccessor || s.Life == nil || s.Life.Phase != "clean" && s.Life.Phase != "prepared") {
+			return false
+		}
+	} else if len(s.Retired) == 0 {
+		return false
+	} else if len(x.Batch) > 0 {
 		old, ok := validatedChanges(x.Batch)
 		if !ok || !controlTokenPattern.MatchString(x.BatchFingerprint) || x.OldGrant != "" || x.SuccessorGrant != "" || x.User != 0 {
 			return false
@@ -176,7 +190,13 @@ func (a *AccountingReporter) validateRetirementArchive() error {
 		old.ScopeID != a.state.ScopeID || old.NodeID != a.state.NodeID || old.Origin != a.state.Origin {
 		return ErrRecoveryReview
 	}
-	if len(x.Batch) > 0 {
+	if x.PendingOnlyReports > 0 {
+		if !old.Billing || old.Life.Machine != a.client.recoveryMachine ||
+			old.Life.Phase != "final_captured" || !old.Life.Final || len(old.Blocked) != 0 ||
+			len(old.Pending) != x.PendingOnlyReports || !maps.Equal(old.Retired, a.state.Retired) {
+			return ErrRecoveryReview
+		}
+	} else if len(x.Batch) > 0 {
 		if len(old.Blocked) != len(x.Batch) {
 			return ErrRecoveryReview
 		}
@@ -191,9 +211,8 @@ func (a *AccountingReporter) validateRetirementArchive() error {
 	return nil
 }
 
-// ReviewedSnapshotGate captures the one-time successor requirement before
-// Begin prepares the new generation. The requirement is persisted until
-// the actual runtime snapshot authorizes the exact reviewed replacement.
+// ReviewedSnapshotGate keeps the one-time review active until runtime
+// applies a fresh authenticated snapshot, including any reviewed replacements.
 func (a *AccountingReporter) ReviewedSnapshotGate() func(Snapshot) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -207,8 +226,11 @@ func (a *AccountingReporter) ReviewedSnapshotGate() func(Snapshot) error {
 		if !a.begun || a.poisoned || a.lock == nil || a.state.Retirement == nil || !reflect.DeepEqual(a.state.Retirement, x) {
 			return ErrRecoveryReview
 		}
-		if len(x.Batch) > 0 && !reviewedSnapshot(s, x.Batch) || len(x.Batch) == 0 && !successorInSnapshot(s, x.User, x.OldGrant, x.SuccessorGrant) {
-			return ErrRecoveryReview
+		if x.PendingOnlyReports == 0 {
+			if len(x.Batch) > 0 && !reviewedSnapshot(s, x.Batch) ||
+				len(x.Batch) == 0 && !successorInSnapshot(s, x.User, x.OldGrant, x.SuccessorGrant) {
+				return ErrRecoveryReview
+			}
 		}
 		next := a.state
 		reviewed := *x

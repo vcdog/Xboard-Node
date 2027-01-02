@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -28,11 +30,22 @@ import (
 
 	"github.com/cedar2025/xboard-node/internal/snell"
 	"github.com/cedar2025/xboard-node/internal/snellconfig"
+	"github.com/sagernet/sing-shadowtls"
 	"github.com/sagernet/sing-snell/snellv6"
+	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
+	"golang.org/x/sys/unix"
 )
 
 func TestReviewedUKBatchRealLaravel(t *testing.T) {
+	testReviewedBatchRealLaravel(t, false)
+}
+
+func TestReviewedPendingOnlyRealLaravel(t *testing.T) {
+	testReviewedBatchRealLaravel(t, true)
+}
+
+func testReviewedBatchRealLaravel(t *testing.T, pendingOnly bool) {
 	if os.Getenv("XSE_REVIEWED_RECOVERY_CI") != "1" {
 		t.Skip("requires isolated Laravel recovery fixture")
 	}
@@ -107,11 +120,15 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 	defer server.Close()
 	call := func(route string, body any) map[string]any {
 		t.Helper()
+		method := http.MethodPost
+		if body == nil {
+			method = http.MethodGet
+		}
 		data, e := json.Marshal(body)
 		if e != nil {
 			t.Fatal(e)
 		}
-		req, e := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v2/xse-ci-admin"+route, bytes.NewReader(data))
+		req, e := http.NewRequestWithContext(ctx, method, server.URL+"/api/v2/xse-ci-admin"+route, bytes.NewReader(data))
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -134,11 +151,32 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 	sid := int64(scope["scope_id"].(float64))
 	token := scope["token"].(string)
 
-	var reservations []net.Listener
+	target, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	var lab *snell.ShadowTLSLab
+	var roots *x509.CertPool
+	var sni string
+	if pendingOnly {
+		handshake := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		handshake.TLS = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13}
+		handshake.StartTLS()
+		defer handshake.Close()
+		cert := handshake.Certificate()
+		sni = cert.DNSNames[0]
+		roots = x509.NewCertPool()
+		roots.AddCert(cert)
+		lab = &snell.ShadowTLSLab{HandshakePort: handshake.Listener.Addr().(*net.TCPAddr).Port, TargetPort: target.Addr().(*net.TCPAddr).Port}
+	}
 
+	var reservations []net.Listener
 	ports := map[int64]int{}
 	var ids []int64
-	for range 3 {
+	for index := range 3 {
 		l, e := net.Listen("tcp4", "127.0.0.1:0")
 		if e != nil {
 			t.Fatal(e)
@@ -147,13 +185,46 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 		draft := call("/snell/product/create", map[string]any{"scope_id": sid, "name": "reviewed grant recovery CI", "host": "127.0.0.1", "port": port,
 			"version": 6, "mode": "default", "group_ids": []int{16}, "rate": "1.00"})
 		id := int64(draft["node_id"].(float64))
-		call("/snell/product/state", map[string]any{"scope_id": sid, "node_id": id, "revision": 1, "action": "enable"})
+		revision := 1
+		if pendingOnly && index == 0 {
+			call("/snell/product/transport/draft", map[string]any{
+				"scope_id": sid, "node_id": id, "revision": revision, "shadowtls_enabled": true,
+				"sni": sni, "handshake_port": lab.HandshakePort, "target_port": lab.TargetPort,
+			})
+			revision++
+		}
+		call("/snell/product/state", map[string]any{"scope_id": sid, "node_id": id, "revision": revision, "action": "enable"})
 		ids = append(ids, id)
 		ports[id] = port
 		defer l.Close()
 		reservations = append(reservations, l)
 	}
 	first, third, sibling := ids[0], ids[1], ids[2]
+	transportView := func() []byte {
+		t.Helper()
+		rows := call("/snell/product/index?limit=100", nil)["nodes"].([]any)
+		for _, row := range rows {
+			n := row.(map[string]any)
+			if n["node_id"] == float64(first) {
+				view := n["shadowtls"].(map[string]any)
+				if view["sni"] != sni || view["handshake_port"] != float64(lab.HandshakePort) ||
+					view["target_port"] != float64(lab.TargetPort) || n["port"] != float64(ports[first]) {
+					t.Fatal("panel changed SNI or the listener/handshake ports")
+				}
+				return mustJSON(view)
+			}
+		}
+		t.Fatal("test node missing from panel")
+		return nil
+	}
+	var transportBefore []byte
+	faulted := []int64{first, third}
+	healthy := []int64{sibling}
+	if pendingOnly {
+		faulted = []int64{first}
+		healthy = append(healthy, third)
+		transportBefore = transportView()
+	}
 	type auditResult struct {
 		Bytes     [2]int64
 		UserDaily [2]int64 `json:"user_daily"`
@@ -185,6 +256,7 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 	c.ScopeID = sid
 	c.NodeID = 0
 	c.NativeMachineID = machine
+	c.ShadowLab = lab
 	c.RefreshSeconds = 15
 	c.SampleMilliseconds = 5000
 	c.CAFile = filepath.Join(filepath.Dir(path), "reviewed-ca.pem")
@@ -215,23 +287,28 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 		users[id] = snap
 	}
 	old := users[first].Users[0].GrantID
-	db("rotate", first)
-	separate, e := snell.NewTrafficReport(first, []snell.TrafficRow{{UserID: 14, Upload: 9, Download: 10}})
-	if e != nil {
-		t.Fatal(e)
+	var separate snell.TrafficReport
+	var baseline auditResult
+	var e error
+	if !pendingOnly {
+		db("rotate", first)
+		separate, e = snell.NewTrafficReport(first, []snell.TrafficRow{{UserID: 14, Upload: 9, Download: 10}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		separate.Grants = map[int64]string{14: old}
+		isolated, e := clients[first].Report(ctx, separate)
+		if e != nil || isolated.Status != "isolated" || isolated.Charged {
+			t.Fatal("independent isolation missing", e)
+		}
+		baseline = audit(first)
+		if baseline.Bytes != [2]int64{} || baseline.UserDaily != [2]int64{} || baseline.ReviewSHA == "" || len(baseline.Receipts) != 1 || baseline.Receipts[0].ID != separate.ReportID || baseline.NodeBytes != [2]int64{} {
+			t.Fatal("separate review baseline mismatch")
+		}
+		mu.Lock()
+		delete(received, first)
+		mu.Unlock()
 	}
-	separate.Grants = map[int64]string{14: old}
-	isolated, e := clients[first].Report(ctx, separate)
-	if e != nil || isolated.Status != "isolated" || isolated.Charged {
-		t.Fatal("independent isolation missing", e)
-	}
-	baseline := audit(first)
-	if baseline.Bytes != [2]int64{} || baseline.UserDaily != [2]int64{} || baseline.ReviewSHA == "" || len(baseline.Receipts) != 1 || baseline.Receipts[0].ID != separate.ReportID || baseline.NodeBytes != [2]int64{} {
-		t.Fatal("separate review baseline mismatch")
-	}
-	mu.Lock()
-	delete(received, first)
-	mu.Unlock()
 	for _, id := range ids {
 		snap, e := clients[id].Fetch(ctx)
 		if e != nil || len(snap.Users) != 1 {
@@ -239,10 +316,13 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 		}
 		users[id] = snap
 	}
-	if users[first].Users[0].GrantID == old {
+	if !pendingOnly && users[first].Users[0].GrantID == old {
 		t.Fatal("period change did not produce a successor")
 	}
-	for _, id := range []int64{first, third} {
+	if pendingOnly && (users[first].ShadowTLS == nil || users[first].Port != ports[first]) {
+		t.Fatal("fixture did not retain the configured wrapped listener")
+	}
+	for _, id := range faulted {
 		dir := filepath.Join(c.StateDir, fmt.Sprintf("node-%d", id))
 		a, e := snell.OpenAccountingReporter(clients[id], dir)
 		if e != nil {
@@ -252,10 +332,13 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 			t.Fatal(e)
 		}
 		active := users[id].Users[0].GrantID
-		var changes []snell.ReviewedGrantChange
+		changes := []snell.ReviewedGrantChange{}
 		count := 10
 		if id == first {
 			count = 28
+		}
+		if pendingOnly {
+			count = 0
 		}
 		for n := 0; n < count; n++ {
 			stale := fmt.Sprintf("%064x", id*100+int64(n))
@@ -308,11 +391,6 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 	for _, l := range reservations {
 		l.Close()
 	}
-	target, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer target.Close()
 	go func() {
 		for {
 			conn, e := target.Accept()
@@ -343,6 +421,25 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 		}
 		defer conn.Close()
 		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		var transport net.Conn = conn
+		if pendingOnly && id == first {
+			password := users[id].ShadowTLS.Password
+			// The test client enforces TLS 1.3 through the TLS configuration.
+			// The wrapper's separate version classifier rejects this fixture's ServerHello.
+			wrapper, e := shadowtls.NewClient(shadowtls.ClientConfig{
+				Version: 3, Password: password, Logger: logger.NOP(),
+				TLSHandshake: shadowtls.DefaultTLSHandshakeFunc(password, &tls.Config{
+					RootCAs: roots, ServerName: sni, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+				}),
+			})
+			if e != nil {
+				return e
+			}
+			transport, e = wrapper.DialContextConn(ctx, conn)
+			if e != nil {
+				return e
+			}
+		}
 		psk, e := snell.IndependentPSK(id, 14, users[id].Users[0].UUID, users[id].DerivationKey)
 		if e != nil {
 			return e
@@ -351,7 +448,7 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 		if e != nil {
 			return e
 		}
-		stream, e := client.DialConn(conn, M.ParseSocksaddr(target.Addr().String()))
+		stream, e := client.DialConn(transport, M.ParseSocksaddr(target.Addr().String()))
 		if e != nil {
 			return e
 		}
@@ -371,23 +468,31 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 	}
 
 	previous := os.Getenv("XSE_M6_UK_PREVIOUS")
-	if !filepath.IsAbs(previous) {
-		t.Fatal("requires previous Linux supervisor")
+	cutover := !pendingOnly || previous != ""
+	if cutover {
+		if !filepath.IsAbs(previous) {
+			t.Fatal("requires previous Linux supervisor")
+		}
+		oldRevision := "326e30bce7748e703a259fe036acab1a4b1c2801"
+		oldDigest := "393d1fa797d1679dac62a9314c0085a34a105c8e4cabeaca4760a92e23ff70de"
+		if pendingOnly {
+			oldRevision = "db79e60c4d4024898183e5875f2827d55e39181d"
+			oldDigest = "a299abb39a620455e48c958d8cbedb9e6035ddc9fffc648ba9c5ed1369aa55bf"
+		}
+		revision, e := exec.CommandContext(ctx, previous, "version").Output()
+		if e != nil || strings.TrimSpace(string(revision)) != "xboard-node-snell m6-preview "+oldRevision {
+			t.Fatal("cutover must use the exact old production revision")
+		}
+		oldBinary, e := os.ReadFile(previous)
+		if e != nil || fmt.Sprintf("%x", sha256.Sum256(oldBinary)) != oldDigest {
+			t.Fatal("previous binary differs from production baseline")
+		}
+		newBinary, e := os.ReadFile(binary)
+		if e != nil || sha256.Sum256(oldBinary) == sha256.Sum256(newBinary) {
+			t.Fatal("candidate binary is missing or identical to old build")
+		}
+		t.Logf("cutover old SHA-256 %x, candidate SHA-256 %x", sha256.Sum256(oldBinary), sha256.Sum256(newBinary))
 	}
-	revision, e := exec.CommandContext(ctx, previous, "version").Output()
-	if e != nil || strings.TrimSpace(string(revision)) != "xboard-node-snell m6-preview 326e30bce7748e703a259fe036acab1a4b1c2801" {
-		t.Fatal("cutover must use the exact old production revision")
-	}
-
-	oldBinary, e := os.ReadFile(previous)
-	if e != nil || fmt.Sprintf("%x", sha256.Sum256(oldBinary)) != "393d1fa797d1679dac62a9314c0085a34a105c8e4cabeaca4760a92e23ff70de" {
-		t.Fatal("previous binary differs from UK production baseline")
-	}
-	newBinary, e := os.ReadFile(binary)
-	if e != nil || sha256.Sum256(oldBinary) == sha256.Sum256(newBinary) {
-		t.Fatal("candidate binary is missing or identical to old build")
-	}
-	t.Logf("cutover old SHA-256 %x, candidate SHA-256 %x", sha256.Sum256(oldBinary), sha256.Sum256(newBinary))
 
 	var log bytes.Buffer
 	launch := func(bin string) (*exec.Cmd, chan error) {
@@ -411,22 +516,36 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 			t.Fatalf("supervisor stop failed: %v %s", e, log.String())
 		}
 	}
-	op, od := launch(previous)
-	defer func() {
-		if op.ProcessState == nil {
-			op.Process.Kill()
-			<-od
+	lastSuccess := map[int64]time.Time{}
+	oldPIDs := map[int64]int{}
+	if cutover {
+		op, od := launch(previous)
+		defer func() {
+			if op.ProcessState == nil {
+				op.Process.Kill()
+				<-od
+			}
+		}()
+		for _, id := range healthy {
+			await("old healthy listener missing", func() bool { _, ok := status(id); return ok })
+			oldPIDs[id], _ = status(id)
+			if e = wire(id); e != nil {
+				t.Fatal(e)
+			}
+			lastSuccess[id] = time.Now()
 		}
-	}()
-	await("old UK04 listener missing", func() bool { _, ok := status(sibling); return ok })
-	oldpid, _ := status(sibling)
-	if e = wire(sibling); e != nil {
-		t.Fatal(e)
-	}
-	lastSuccess := time.Now()
-	stop(op, od)
-	if e = wire(sibling); !errors.Is(e, syscall.ECONNREFUSED) {
-		t.Fatalf("expected TCP connection refusal during cutover: %v", e)
+		stop(op, od)
+		for _, id := range healthy {
+			if e = wire(id); !errors.Is(e, syscall.ECONNREFUSED) {
+				t.Fatalf("expected TCP connection refusal during cutover: %v", e)
+			}
+		}
+		if pendingOnly {
+			raw, err := os.ReadFile(files[first])
+			if err != nil || !bytes.Equal(raw, frozen[first]) || len(audit(first).Receipts) != 0 {
+				t.Fatal("old supervisor cutover altered or settled the isolated outbox")
+			}
+		}
 	}
 	p, done := launch(binary)
 	stopped := false
@@ -436,15 +555,61 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 			<-done
 		}
 	}()
-	await("new UK04 did not reconnect", func() bool { pid, ready := status(sibling); return ready && pid != oldpid && wire(sibling) == nil })
-	t.Logf("UK04 actual old-to-new cutover probe window %s; connection refusal verified", time.Since(lastSuccess).Round(time.Millisecond))
-	childPID, _ := status(sibling)
+	childPIDs := map[int64]int{}
+	await("healthy listeners not ready", func() bool {
+		for index, id := range healthy {
+			if childPIDs[id] != 0 {
+				continue
+			}
+			pid, ready := status(id)
+			if !ready || pid == oldPIDs[id] || wire(id) != nil {
+				continue
+			}
+			childPIDs[id] = pid
+			if cutover {
+				t.Logf("healthy sibling %d (node %d) old-to-new successful Snell probe gap %s; connection refusal verified",
+					index+1, id, time.Since(lastSuccess[id]).Round(time.Millisecond))
+			}
+		}
+		return len(childPIDs) == len(healthy)
+	})
+	if cutover && pendingOnly {
+		raw, err := os.ReadFile(files[first])
+		if err != nil || !bytes.Equal(raw, frozen[first]) || len(audit(first).Receipts) != 0 {
+			t.Fatal("new supervisor replayed or modified the isolated outbox without review")
+		}
+	}
+	checkHealthy := func(probe bool) {
+		t.Helper()
+		for _, id := range healthy {
+			pid, ok := status(id)
+			if !ok || pid != childPIDs[id] {
+				t.Fatal("healthy listener or PID changed during recovery")
+			}
+			if probe {
+				if e := wire(id); e != nil {
+					t.Fatal("healthy node failed during online recovery", e)
+				}
+			}
+		}
+	}
 	recoverRequest := func(req recoveryRequest) []recoveryRow {
-		conn, e := net.DialTimeout("unix", filepath.Join(c.StateDir, ".recovery.sock"), time.Second)
+		conn, e := net.DialUnix("unix", nil, &net.UnixAddr{Name: filepath.Join(c.StateDir, ".recovery.sock"), Net: "unix"})
 		if e != nil {
 			return nil
 		}
 		defer conn.Close()
+		handle, e := conn.SyscallConn()
+		if e != nil {
+			t.Fatal(e)
+		}
+		var peer *unix.Ucred
+		var peerErr error
+		if e = handle.Control(func(fd uintptr) {
+			peer, peerErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		}); e != nil || peerErr != nil || peer == nil || int(peer.Pid) != p.Process.Pid {
+			t.Fatal("recovery socket is not served by the original supervisor")
+		}
 		conn.SetDeadline(time.Now().Add(3 * time.Second))
 		req.Scope = sid
 		req.Machine = machine
@@ -458,11 +623,33 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 		return rows
 	}
 
-	for _, id := range []int64{first, third} {
+	for _, id := range faulted {
 		review := reviews[id]
 		approval := filepath.Join(filepath.Dir(path), fmt.Sprintf("approved-%d.json", id))
 		privateFile(t, approval, mustJSON(review))
 		req := recoveryRequest{Action: "reviewed-batch", Node: id, Approval: approval}
+		if pendingOnly {
+			for name, mutate := range map[string]func(*snell.BatchRecoveryReview){
+				"null grants": func(r *snell.BatchRecoveryReview) { r.Grants = nil },
+				"no work":     func(r *snell.BatchRecoveryReview) { r.Reports = nil },
+				"wrong order": func(r *snell.BatchRecoveryReview) { r.Reports[0], r.Reports[1] = r.Reports[1], r.Reports[0] },
+			} {
+				invalid := review
+				invalid.Reports = append([]snell.ReviewedReport(nil), review.Reports...)
+				mutate(&invalid)
+				privateFile(t, approval, mustJSON(invalid))
+				await("invalid approval did not queue", func() bool { return len(recoverRequest(req)) == 1 })
+				await("invalid approval did not fail", func() bool {
+					r := recoverRequest(recoveryRequest{Action: "inspect", Node: id})
+					return len(r) == 1 && r[0].Status == "batch_failed"
+				})
+				raw, err := os.ReadFile(files[id])
+				if err != nil || !bytes.Equal(raw, frozen[id]) || len(audit(id).Receipts) != 0 {
+					t.Fatalf("invalid approval %s changed the ledger or billed", name)
+				}
+			}
+			privateFile(t, approval, mustJSON(review))
+		}
 		mu.Lock()
 		drop[id] = true
 		mu.Unlock()
@@ -475,9 +662,7 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 		case <-time.After(8 * time.Second):
 			t.Fatalf("third committed ACK not intercepted on node %d", id)
 		}
-		if e = wire(sibling); e != nil {
-			t.Fatal("UK04 interrupted during settlement", e)
-		}
+		checkHealthy(true)
 		release <- struct{}{}
 		await("node did not preserve queue after failed ACK", func() bool {
 			r := recoverRequest(recoveryRequest{Action: "inspect", Node: id})
@@ -493,10 +678,7 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 		}
 		await("retry did not queue", func() bool { return len(recoverRequest(req)) == 1 })
 		await("successor listener never started", func() bool {
-			pid, ok := status(sibling)
-			if !ok || pid != childPID {
-				t.Fatal("UK04 PID changed during online recovery")
-			}
+			checkHealthy(false)
 			_, ready := status(id)
 			return ready
 		})
@@ -509,7 +691,7 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 			seen[r.ID] = r
 		}
 		expected := 7
-		if id == first {
+		if !pendingOnly && id == first {
 			expected++
 			if a.ReviewSHA != baseline.ReviewSHA || seen[separate.ReportID] != baseline.Receipts[0] {
 				t.Fatal("UK01 separate review changed")
@@ -547,18 +729,23 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 		if e = wire(id); e != nil {
 			t.Fatal("recovered node actual Snell connection failed", e)
 		}
-		if e = wire(sibling); e != nil {
-			t.Fatal("UK04 failed after recovery", e)
+		checkHealthy(true)
+		if pendingOnly {
+			after, e := clients[id].Fetch(ctx)
+			if e != nil || after.Port != ports[id] || after.ShadowTLS == nil ||
+				*after.ShadowTLS != *users[id].ShadowTLS || !bytes.Equal(transportBefore, transportView()) {
+				t.Fatal("recovery changed transport configuration, SNI or port", e)
+			}
 		}
 	}
 	stop(p, done)
 	stopped = true
-	for _, id := range []int64{first, third} {
+	for _, id := range faulted {
 		a := audit(id)
 		if a.NodeBytes != [2]int64{18, 25} || a.NodeDaily != a.NodeBytes {
 			t.Fatal("post-recovery Snell bytes not fully settled")
 		}
-		if id == first && a.ReviewSHA != baseline.ReviewSHA {
+		if !pendingOnly && id == first && a.ReviewSHA != baseline.ReviewSHA {
 			t.Fatal("independent review changed")
 		}
 		sum, e := machineRecoverySummary(filepath.Dir(files[id]), c.PanelURL, sid, id)
@@ -581,5 +768,9 @@ func TestReviewedUKBatchRealLaravel(t *testing.T) {
 	}
 	t.Logf("all three nodes match exact shared account and daily statistics: %d/%d", expected[0], expected[1])
 
-	t.Log("14 original reports charged once in MariaDB, exact duplicate ACKs; UK01 independent isolation unchanged; UK04 survived both online batches")
+	if pendingOnly {
+		t.Log("7 original reports charged once; post-commit ACK loss replayed the same IDs, TLS v3/SNI/port unchanged and both siblings served under the original supervisor")
+	} else {
+		t.Log("14 original reports charged once in MariaDB, exact duplicate ACKs; UK01 independent isolation unchanged; UK04 survived both online batches")
+	}
 }

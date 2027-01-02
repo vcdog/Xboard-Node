@@ -12,11 +12,13 @@ from pathlib import Path
 def docker(*args):
     return sp.check_output(['docker','--context','desktop-linux',*args],stderr=sp.STDOUT).decode(errors='replace').strip()
 
-if len(sys.argv) not in (4,5):
-    raise SystemExit("usage: run-reviewed-grant-http.py PANEL_REPO PANEL_TAR ARTIFACTS [OLD_UK_BINARY]")
+if len(sys.argv) not in (4,5,6) or (len(sys.argv)==6 and sys.argv[4]!='--pending-only'):
+    raise SystemExit("usage: run-reviewed-grant-http.py PANEL_REPO PANEL_TAR ARTIFACTS [OLD_UK_BINARY | --pending-only [OLD_US_BINARY]]")
 panel,snapshot,artifacts=[Path(x).resolve(strict=True) for x in sys.argv[1:4]]
-previous=Path(sys.argv[4]).resolve(strict=True) if len(sys.argv)==5 else None
-test_name='TestReviewedUKBatchRealLaravel' if previous else 'TestReviewedGrantRecoveryRealLaravel'
+pending_only=len(sys.argv)>4 and sys.argv[4]=='--pending-only'
+previous=Path(sys.argv[-1]).resolve(strict=True) if len(sys.argv)==6 or (len(sys.argv)==5 and not pending_only) else None
+test_name=('TestReviewedPendingOnlyRealLaravel' if pending_only else
+           'TestReviewedUKBatchRealLaravel' if previous else 'TestReviewedGrantRecoveryRealLaravel')
 node=Path(__file__).resolve().parent.parent
 if os.getenv('DOCKER_HOST') or os.getenv('DOCKER_CONTEXT') or not docker(
     'context','inspect','desktop-linux','-f','{{.Endpoints.docker.Host}}').startswith('npipe://'):
@@ -31,6 +33,8 @@ env.update(APP_KEY='base64:'+base64.b64encode(secrets.token_bytes(32)).decode(),
            APP_URL='http://127.0.0.1:18088',XSE_REVIEWED_RECOVERY_CI='1',RUNNER_TEMP='/tmp/lab',
            XSE_HTTP_FIXTURE='/tmp/lab/product.json',XSE_M6_TEST_BINARY='/tmp/lab/node',
            XSE_REVIEWED_RECOVERY_DB_HELPER='/reviewed-db.php')
+if pending_only:
+    env['XSE_NATIVE_SHADOWTLS_LAB']='true'
 if (env['DB_HOST'],env['DB_DATABASE'],env['DB_USERNAME'],env['APP_ENV'])!=('127.0.0.1','xse_http_ci','xse_ci','testing'):
     raise SystemExit('Fixture environment is not isolated')
 fixture=(panel/'panel/tests/native_http_fixture.php').read_text(encoding='utf8')
@@ -86,7 +90,8 @@ with tempfile.TemporaryDirectory(prefix='reviewed-uat-') as tmp:
         else:
             raise RuntimeError('isolated Laravel HTTP readiness')
         print('isolated Laravel HTTP and MariaDB ready',flush=True)
-        output=sh(f"XSE_M6_UK_PREVIOUS=/tmp/lab/previous /tmp/lab/machine.test -test.v -test.timeout=135s -test.run '^{test_name}$'")
+        previous_env="XSE_M6_UK_PREVIOUS=/tmp/lab/previous " if previous else ""
+        output=sh(f"{previous_env}/tmp/lab/machine.test -test.v -test.timeout=135s -test.run '^{test_name}$'")
         print(output)
         if not re.search(rf"^--- PASS: {test_name} \(",output,re.M):
             raise RuntimeError('Real Laravel recovery test did not pass')

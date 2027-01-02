@@ -133,8 +133,11 @@ func (a *AccountingReporter) RecoverReviewedBatch(ctx context.Context, r BatchRe
 		s.QuotaInstance != "" || s.QuotaClean || s.QuotaHandoff != nil || len(s.QuotaAdmissions) != 0 || len(s.DrainProofs) != 0 {
 		return ErrRecoveryReview
 	}
+	// An explicit empty grant list reviews the outbox only. Omitted or null
+	// grants, and an approval that reviews neither grants nor reports, fail.
+	pendingOnly := r.Grants != nil && len(r.Grants) == 0 && len(r.Reports) > 0
 	old, valid := validatedChanges(r.Grants)
-	if !valid {
+	if !valid && !pendingOnly {
 		return ErrRecoveryReview
 	}
 	encoded, e := json.Marshal(r)
@@ -144,6 +147,9 @@ func (a *AccountingReporter) RecoverReviewedBatch(ctx context.Context, r BatchRe
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(encoded))
 	if s.Life.Phase == "clean" && s.Retirement != nil && s.Retirement.BatchFingerprint == fingerprint {
 		return a.validateRetirementArchive()
+	}
+	if pendingOnly && s.Retirement != nil && s.Retirement.AwaitingSuccessor {
+		return ErrRecoveryReview
 	}
 	if s.Life.Phase != "final_captured" || s.Life.Digest != r.FaultDigest || len(s.Blocked) != len(old) ||
 		len(s.Retired)+len(old) > maxBlockedGrants || len(r.Reports) != len(s.Pending) || s.Life.Pending != len(s.Pending) {
@@ -219,6 +225,9 @@ func (a *AccountingReporter) RecoverReviewedBatch(ctx context.Context, r BatchRe
 		AwaitingSuccessor: true, Generation: s.Generation, FaultTask: r.FaultTask, PreviousDigest: r.FaultDigest,
 		SourceSHA256: r.CheckpointSHA256, ReviewSHA256: r.ReviewSHA256, BatchFingerprint: fingerprint,
 		Batch: append([]ReviewedGrantChange(nil), r.Grants...),
+	}
+	if pendingOnly {
+		next.Retirement.PendingOnlyReports = len(r.Reports)
 	}
 	life := *s.Life
 	life.Phase = "clean"
