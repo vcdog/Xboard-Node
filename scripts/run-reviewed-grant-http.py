@@ -12,7 +12,11 @@ from pathlib import Path
 def docker(*args):
     return sp.check_output(['docker','--context','desktop-linux',*args],stderr=sp.STDOUT).decode(errors='replace').strip()
 
-panel,snapshot,artifacts=[Path(x).resolve(strict=True) for x in sys.argv[1:]]
+if len(sys.argv) not in (4,5):
+    raise SystemExit("usage: run-reviewed-grant-http.py PANEL_REPO PANEL_TAR ARTIFACTS [OLD_UK_BINARY]")
+panel,snapshot,artifacts=[Path(x).resolve(strict=True) for x in sys.argv[1:4]]
+previous=Path(sys.argv[4]).resolve(strict=True) if len(sys.argv)==5 else None
+test_name='TestReviewedUKBatchRealLaravel' if previous else 'TestReviewedGrantRecoveryRealLaravel'
 node=Path(__file__).resolve().parent.parent
 if os.getenv('DOCKER_HOST') or os.getenv('DOCKER_CONTEXT') or not docker(
     'context','inspect','desktop-linux','-f','{{.Endpoints.docker.Host}}').startswith('npipe://'):
@@ -66,6 +70,9 @@ with tempfile.TemporaryDirectory(prefix='reviewed-uat-') as tmp:
            'cp /artifacts/xboard-node-snell /tmp/lab/node; cp /artifacts/machine.test /tmp/lab/machine.test; '
            'chmod 755 /tmp/lab/node /tmp/lab/machine.test; '
            'redis-server --bind 127.0.0.1 --daemonize yes; php /fixture.php preflight')
+        if previous:
+            docker('cp',str(previous),app+':/tmp/lab/previous')
+            sh('chmod 755 /tmp/lab/previous')
         print(sh('php artisan migrate --force >/tmp/migrations.log; '
            'export XSE_CI_REDIS_EXPECTED=$(redis-cli info server | sed -n "s/^redis_version://p" | tr -d "\\r"); '
            'XSE_BILLING_MODE=strict XSE_NATIVE_PERIOD_FENCE=true XSE_NATIVE_TIME_RATE=false XSE_NATIVE_DEVICES=false XSE_NATIVE_TRAFFIC_FILTERS=false php /fixture.php seed /upstream-panel /tmp/lab/seed.json; '
@@ -79,9 +86,9 @@ with tempfile.TemporaryDirectory(prefix='reviewed-uat-') as tmp:
         else:
             raise RuntimeError('isolated Laravel HTTP readiness')
         print('isolated Laravel HTTP and MariaDB ready',flush=True)
-        output=sh("/tmp/lab/machine.test -test.v -test.timeout=135s -test.run '^TestReviewedGrantRecoveryRealLaravel$'")
+        output=sh(f"XSE_M6_UK_PREVIOUS=/tmp/lab/previous /tmp/lab/machine.test -test.v -test.timeout=135s -test.run '^{test_name}$'")
         print(output)
-        if not re.search(r"^--- PASS: TestReviewedGrantRecoveryRealLaravel \(",output,re.M):
+        if not re.search(rf"^--- PASS: {test_name} \(",output,re.M):
             raise RuntimeError('Real Laravel recovery test did not pass')
     except sp.CalledProcessError as exc:
         print((exc.output or b'').decode(errors='replace')[-3500:],file=sys.stderr)

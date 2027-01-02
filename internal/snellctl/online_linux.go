@@ -21,7 +21,16 @@ func onlineRecovery(args []string, out io.Writer) error {
 	}
 	action := args[1]
 	var id int64
+	var approval string
 	switch {
+	case action == "batch" && len(args) == 6 && args[2] == "--node-id" && args[4] == "--approval":
+		v, e := strconv.ParseInt(args[3], 10, 64)
+		approval = args[5]
+		if e != nil || v < 1 || !filepath.IsAbs(approval) || filepath.Clean(approval) != approval || len(approval) > 200 {
+			return errUsage
+		}
+		id = v
+		action = "reviewed-batch"
 	case action == "list" && len(args) == 2:
 	case action == "retry" && len(args) == 3 && args[2] == "--all-isolated":
 		action = "retry-all"
@@ -67,7 +76,8 @@ func onlineRecovery(args []string, out io.Writer) error {
 	if e = json.NewEncoder(conn).Encode(struct {
 		Scope, Machine, Node int64
 		Action               string
-	}{view.Config.ScopeID, view.Config.MachineID, id, action}); e != nil {
+		Approval             string `json:",omitempty"`
+	}{view.Config.ScopeID, view.Config.MachineID, id, action, approval}); e != nil {
 		return e
 	}
 	var rows []struct {

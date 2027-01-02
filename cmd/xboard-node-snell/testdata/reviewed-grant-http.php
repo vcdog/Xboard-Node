@@ -57,6 +57,11 @@ try {
         'node_daily' => [(int) $ns->sum('u'), (int) $ns->sum('d')],
         'receipts' => [],
     ];
+    $reviews = DB::table('xse_native_reconciliation')->where('scope_id', $scope)
+        ->where('node_id', $node)->orderBy('id')->get();
+    if ($reviews->isNotEmpty()) {
+        $out['review_sha'] = hash('sha256', json_encode($reviews, JSON_THROW_ON_ERROR));
+    }
     foreach ($r as $x) {
         if (!hash_equals($x->digest, hash('sha256', $x->payload))) {
             exit(6);

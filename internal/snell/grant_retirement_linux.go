@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 )
 
@@ -28,6 +29,8 @@ type grantRetirementEvidence struct {
 	Generation, FaultTask, PreviousDigest, SourceSHA256, ReviewSHA256 string
 	OldGrant, SuccessorGrant                                          string
 	User                                                              int64
+	BatchFingerprint                                                  string                `json:"batch_fingerprint,omitempty"`
+	Batch                                                             []ReviewedGrantChange `json:"batch,omitempty"`
 }
 
 func validRetiredGrants(s accountingState) bool {
@@ -38,7 +41,20 @@ func validRetiredGrants(s accountingState) bool {
 	if len(s.Retired) > maxBlockedGrants || x == nil ||
 		!reportIDPattern.MatchString(x.Generation) || !reportIDPattern.MatchString(x.FaultTask) ||
 		!controlTokenPattern.MatchString(x.PreviousDigest) || !controlTokenPattern.MatchString(x.SourceSHA256) ||
-		!controlTokenPattern.MatchString(x.ReviewSHA256) || !controlTokenPattern.MatchString(x.SuccessorGrant) ||
+		!controlTokenPattern.MatchString(x.ReviewSHA256) {
+		return false
+	}
+	if len(x.Batch) > 0 {
+		old, ok := validatedChanges(x.Batch)
+		if !ok || !controlTokenPattern.MatchString(x.BatchFingerprint) || x.OldGrant != "" || x.SuccessorGrant != "" || x.User != 0 {
+			return false
+		}
+		for g, uid := range old {
+			if s.Retired[g] != uid {
+				return false
+			}
+		}
+	} else if x.BatchFingerprint != "" || !controlTokenPattern.MatchString(x.SuccessorGrant) ||
 		x.User <= 0 || s.Retired[x.OldGrant] != x.User || x.OldGrant == x.SuccessorGrant {
 		return false
 	}
@@ -78,8 +94,10 @@ func (a *AccountingReporter) RetireReviewedGrant(ctx context.Context, r GrantRet
 		s.QuotaClean || s.QuotaHandoff != nil || len(s.QuotaAdmissions) != 0 || len(s.DrainProofs) != 0 {
 		return ErrRecoveryReview
 	}
-	evidence := grantRetirementEvidence{true, s.Generation, r.FaultTask, r.FaultDigest, r.CheckpointSHA256, r.ReviewSHA256, r.OldGrant, r.SuccessorGrant, r.User}
-	if s.Life.Phase == "clean" && s.Retirement != nil && *s.Retirement == evidence && s.Retired[r.OldGrant] == r.User {
+	evidence := grantRetirementEvidence{AwaitingSuccessor: true, Generation: s.Generation, FaultTask: r.FaultTask,
+		PreviousDigest: r.FaultDigest, SourceSHA256: r.CheckpointSHA256, ReviewSHA256: r.ReviewSHA256,
+		OldGrant: r.OldGrant, SuccessorGrant: r.SuccessorGrant, User: r.User}
+	if s.Life.Phase == "clean" && s.Retirement != nil && reflect.DeepEqual(*s.Retirement, evidence) && s.Retired[r.OldGrant] == r.User {
 		return a.validateRetirementArchive()
 	}
 	if s.Life.Phase != "final_captured" || s.Life.Digest != r.FaultDigest || len(s.Blocked) != 1 ||
@@ -155,8 +173,19 @@ func (a *AccountingReporter) validateRetirementArchive() error {
 	var old accountingState
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != x.SourceSHA256 || decodeCheckpoint(raw, &old) != nil ||
 		old.Generation != x.Generation || old.Life == nil || old.Life.Digest != x.PreviousDigest ||
-		old.ScopeID != a.state.ScopeID || old.NodeID != a.state.NodeID || old.Origin != a.state.Origin ||
-		old.Blocked[x.OldGrant] != x.User {
+		old.ScopeID != a.state.ScopeID || old.NodeID != a.state.NodeID || old.Origin != a.state.Origin {
+		return ErrRecoveryReview
+	}
+	if len(x.Batch) > 0 {
+		if len(old.Blocked) != len(x.Batch) {
+			return ErrRecoveryReview
+		}
+		for _, g := range x.Batch {
+			if old.Blocked[g.Old] != g.User {
+				return ErrRecoveryReview
+			}
+		}
+	} else if old.Blocked[x.OldGrant] != x.User {
 		return ErrRecoveryReview
 	}
 	return nil
@@ -175,10 +204,10 @@ func (a *AccountingReporter) ReviewedSnapshotGate() func(Snapshot) error {
 	return func(s Snapshot) error {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if !a.begun || a.poisoned || a.lock == nil || a.state.Retirement == nil || *a.state.Retirement != *x {
+		if !a.begun || a.poisoned || a.lock == nil || a.state.Retirement == nil || !reflect.DeepEqual(a.state.Retirement, x) {
 			return ErrRecoveryReview
 		}
-		if !successorInSnapshot(s, x.User, x.OldGrant, x.SuccessorGrant) {
+		if len(x.Batch) > 0 && !reviewedSnapshot(s, x.Batch) || len(x.Batch) == 0 && !successorInSnapshot(s, x.User, x.OldGrant, x.SuccessorGrant) {
 			return ErrRecoveryReview
 		}
 		next := a.state

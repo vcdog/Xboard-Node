@@ -62,6 +62,7 @@ const help=`xbctl-snell commands (M6 preview, one installed scope):
   xbctl-snell billing inspect <node-id> [--month YYYY-MM] [--output text|json]
   xbctl-snell recovery status|check [--output text|json]
   xbctl-snell recovery replay
+  xbctl-snell recovery batch --node-id ID --approval /absolute/private/review.json
   xbctl-snell recovery list | recovery inspect|check|retry --node-id ID
   xbctl-snell recovery retry --all-isolated | billing replay --node-id ID
   xbctl-snell upgrade --file PATH --sha256 SHA256
@@ -251,7 +252,7 @@ func Run(args []string,out,errOut io.Writer,revision string)int{
  fail:=func(e error)int{fmt.Fprintln(errOut,"ERROR:",e);if errors.Is(e,errUsage){return 2};return 1}
  invalid:=func()int{fmt.Fprintln(errOut,"Invalid arguments; see xbctl-snell --help");return 2}
  if len(args)==0||(len(args)==1&&(args[0]=="help"||args[0]=="--help"||args[0]=="-h")){fmt.Fprint(out,help);return 0}
- if len(args)>=2&&(args[0]=="billing"&&args[1]=="replay"||args[0]=="recovery"&&(args[1]=="list"||args[1]=="inspect"||args[1]=="retry"||args[1]=="check"&&len(args)>2&&args[2]=="--node-id")){
+ if len(args)>=2&&(args[0]=="billing"&&args[1]=="replay"||args[0]=="recovery"&&(args[1]=="list"||args[1]=="inspect"||args[1]=="retry"||args[1]=="batch"||args[1]=="check"&&len(args)>2&&args[2]=="--node-id")){
   if e:=onlineRecovery(args,out);e!=nil{return fail(e)};return 0
  }
  switch args[0]{

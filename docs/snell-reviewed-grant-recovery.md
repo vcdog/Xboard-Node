@@ -80,3 +80,70 @@ authentic historical settlement. It checks authorization denial and lost ACK
 after the actual Laravel commit, passes real Snell V6 traffic, compares both
 user and node counters and daily statistics, and verifies Laravel's balanced
 receipt audit.
+
+## Online recovery of several reviewed grants
+
+The online entry point is for one isolated child with a finalized checkpoint,
+one or more blocked grants, and a reviewed original outbox. It requires a
+supervisor that already supports reviewed batches. The command does not
+restart or upgrade the Machine.
+
+```sh
+xbctl-snell recovery batch --node-id ID --approval /absolute/private/review.json
+xbctl-snell recovery inspect --node-id ID
+```
+
+The command queues a task on the root-only Machine socket. The supervisor
+runs settlement outside its main loop, with a child writer lock and a bounded
+inventory lease. The status may initially show running. Batch failure leaves
+the child isolated. Once the recovery commits, current inventory and a
+runtime snapshot still control whether and when the listener starts.
+
+The approval has the same Machine, node, checkpoint, fault and independent
+audit identities as the single-grant review. Its decision is
+`reconciled_batch`. In place of the single-grant fields, provide:
+
+- `Grants` with every blocked grant, its `Old` grant ID, `User` ID and
+  `Successor` grant ID. Use an explicit empty string only for a reviewed
+  user who is absent in the real snapshot. Each nonempty successor must
+  appear for that user in the authenticated snapshot. Never put grant IDs
+  in shell arguments or reports.
+- `Reports` in original FIFO order, each with its original `ID` and
+  canonical `Digest`. A node with an empty outbox uses an empty array.
+
+Use a root-owned 0640 approval file with the service group and a directory
+the service can traverse. The approval has a short Unix-time expiry. Prepare
+it only after read-only comparison of the actual ledger and panel receipts.
+A separate panel isolation review must remain separate. The batch cannot
+automatically waive or settle that review.
+
+Before sending anything, verify the original queue, current grants and
+scope, then sync the exact original checkpoint to its sealed path. Every
+request uses the original ID and body. A failed transfer or an ACK that
+does not attest a full charge keeps the entire queue. Some receipts may
+already have committed in the panel. Check them before retrying; accepted
+duplicates must retain the same digest. The node publishes a new checkpoint
+only after all required ACKs match. Neither the queue nor the blocked
+grants may be manually cleared. Use only a binary that understands this
+batch checkpoint after it commits.
+
+A production Machine running a previous binary cannot use this action.
+Switching that supervisor is a separate deployment operation with its own
+service interruption and rollback review.
+
+### UK batch and supervisor cutover fixture
+
+Pass the previous UK supervisor binary as the fourth argument to the Docker
+Desktop runner to select the batch fixture. The test requires the released
+Linux amd64 326e30b binary and checks its exact SHA-256. It verifies a real TCP
+connection refusal between stopping the old supervisor and starting the new
+listener. The measured interval is the time between two successful probes
+around the planned cutover, not a production outage prediction.
+
+The fixture submits an old-period report to Laravel to create a separate
+isolated receipt. It then freezes two synthetic outboxes with seven reports
+each, drops the third committed ACK on each node, and verifies the next
+recovery request reuses all original identities. The new child serves real
+Snell V6 traffic while the healthy sibling keeps the same PID across the
+online recovery tasks. User counters, node counters, daily statistics,
+receipt digests and the independent review are checked against MariaDB.

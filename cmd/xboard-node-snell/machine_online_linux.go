@@ -37,7 +37,7 @@ type recoveryJournal struct {
 }
 type recoveryRequest struct {
 	Scope, Machine, Node int64
-	Action               string
+	Action, Approval     string
 	Reply                chan []recoveryRow `json:"-"`
 }
 type replayResult struct {
@@ -46,14 +46,19 @@ type replayResult struct {
 	err  error
 }
 type recoveryLoop struct {
-	c        settings
-	faults   machineFaults
-	children map[int64]*machineChild
-	tasks    map[int64]string
-	running  map[int64]bool
-	requests chan recoveryRequest
-	results  chan replayResult
-	ctx      context.Context
+	c               settings
+	faults          machineFaults
+	children        map[int64]*machineChild
+	tasks           map[int64]string
+	running         map[int64]bool
+	requests        chan recoveryRequest
+	results         chan replayResult
+	ctx             context.Context
+	batch           map[int64]context.CancelFunc
+	batchFailed     map[int64]bool
+	batchConfig     settings
+	batchAdmitted   map[int64]bool
+	batchLeaseUntil time.Time
 }
 
 func taskID() string {
@@ -99,6 +104,8 @@ func (m *recoveryLoop) row(id int64) recoveryRow {
 	switch {
 	case m.running[id]:
 		v.Status = "running"
+	case m.batchFailed[id]:
+		v.Status = "batch_failed"
 	case m.children[id] != nil:
 		v.Status = "child_present"
 	case v.Eligible && time.Now().Before(f.retryAt):
@@ -122,7 +129,9 @@ func (m *recoveryLoop) persist() error {
 		if m.tasks[id] == "" {
 			m.tasks[id] = taskID()
 		}
-		j.Rows = append(j.Rows, m.row(id))
+		r := m.row(id)
+		r.Reason = m.faults[id].reason
+		j.Rows = append(j.Rows, r)
 	}
 	sort.Slice(j.Rows, func(i, k int) bool { return j.Rows[i].Node < j.Rows[k].Node })
 	data, e := json.Marshal(j)
@@ -278,6 +287,21 @@ func (m *recoveryLoop) finish(v replayResult) {
 	}
 	delete(m.running, v.node)
 	f := m.faults[v.node]
+	if cancel := m.batch[v.node]; cancel != nil {
+		cancel()
+		delete(m.batch, v.node)
+		if m.batchFailed == nil {
+			m.batchFailed = map[int64]bool{}
+		}
+		if v.err == nil {
+			delete(m.batchFailed, v.node)
+			f.retryAt = time.Now()
+			m.faults[v.node] = f
+		} else {
+			m.batchFailed[v.node] = true
+		}
+		return
+	}
 	f.attempts = min(f.attempts+1, 50)
 	switch {
 	case v.err == nil:
@@ -296,11 +320,16 @@ func (m *recoveryLoop) finish(v replayResult) {
 	m.faults[v.node] = f
 }
 func (m *recoveryLoop) answer(req recoveryRequest) []recoveryRow {
-	if req.Scope != m.c.ScopeID || req.Machine != m.c.NativeMachineID || req.Node < 0 {
+	if (req.Approval != "" && req.Action != "reviewed-batch") || req.Scope != m.c.ScopeID || req.Machine != m.c.NativeMachineID || req.Node < 0 {
 		return nil
 	}
 	var ids []int64
 	switch req.Action {
+	case "reviewed-batch":
+		if req.Node == 0 || !m.startBatch(req.Node, req.Approval) {
+			return nil
+		}
+		return []recoveryRow{m.row(req.Node)}
 	case "list", "retry-all":
 		if req.Node != 0 {
 			return nil

@@ -202,10 +202,13 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
   ids,retired,e:=client.WithTLSReport(tlsManager.Report()).WithRuntimeBuild(snell.RuntimeBuild{Tag:buildReleaseTag,Node:buildRevision,Core:buildCoreRevision}).InventoryWithLease(fetchCtx,c.NativeMachineID,stopped,faults.diagnostics(),&lease)
   stop()
   if ctx.Err()!=nil{return nil}
+  mgr.batchLeaseUntil=time.Time{}
+  mgr.batchAdmitted=nil
   if e!=nil{
    failures=min(6,failures+1)
    if !lease.RetainOnFailure(time.Now(),e){
     lease=snell.MachineInventoryLease{}
+    mgr.cancelUnadmittedBatches(nil)
     _=stopMachineChildren(children,machineIDs(children),out,faults,c)
    }
    remaining:=max(0,time.Until(lease.ValidUntil))
@@ -227,6 +230,8 @@ func runMachine(ctx context.Context,c settings,client *snell.ControlClient,out i
    }
    for _,child:=range children{child.armLease(lease.ValidUntil)}
    wanted=map[int64]bool{};for _,id:=range ids{wanted[id]=true}
+   if lease.Valid(time.Now()){mgr.batchLeaseUntil=lease.ValidUntil;mgr.batchAdmitted=wanted;mgr.batchConfig=c}
+   mgr.cancelUnadmittedBatches(mgr.batchAdmitted)
    var remove []int64
    for id:=range children{if !wanted[id]{remove=append(remove,id)}}
    _=stopMachineChildren(children,remove,out,faults,c)
